@@ -224,8 +224,8 @@ ai-editor/
 | # | Milestone | Done when |
 |---|---|---|
 | **M0** | Setup: repo, uv env, API keys, glossary, fonts; test Deepgram on a **real Hinglish sample of yours** | We've checked how Deepgram handles your Hinglish, including which script Hindi words come back in |
-| **M1** | **CLI MVP:** multi-clip ingest → transcribe → clean → captions → render (`face` layout, fill or fit-blur) | `python -m editor run clip.mp4` gives a captioned, cut Short in a few minutes |
-| **M2** | Review UI: transcript strike-through, caption edits, **AI edit box**, undo, preview and final render | You review, request changes in plain language, and render from your Mac browser over Tailscale |
+| **M1** ✅ | **CLI MVP:** multi-clip ingest → transcribe → clean → captions → render (`face` layout, fill or fit-blur) | `python -m editor run clip.mp4` gives a captioned, cut Short in a few minutes |
+| **M2** ✅ | Review UI: transcript strike-through, caption edits, **AI edit box**, undo, preview and final render | You review, request changes in plain language, and render from your Mac browser over Tailscale |
 | **M3** | Plan + assets: LLM edit plan, Simple Icons / Exa / Pexels, `face+card` overlays, swap UI | Logos and photos appear automatically and can be swapped |
 | **M4** | Music: library analyzer, mood picker, ducking, loudness normalization | Background music added automatically |
 | **M5** | Layouts: `cutaway`, `split`, `bubble`, audio-sync alignment, per-segment layout switcher | Mixed-layout videos |

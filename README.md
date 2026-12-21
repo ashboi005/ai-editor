@@ -2,7 +2,7 @@
 
 Auto-edits Hinglish tech/gaming Shorts: cuts fillers, retakes and silences, burns in active-word captions, renders 1080×1920 with NVENC. See [PLAN.md](PLAN.md) for the full design and milestones.
 
-**Status:** M1 (CLI MVP) built and tested on synthetic clips. Real transcription needs API keys.
+**Status:** M1 (CLI) and M2 (review web app) are built and tested on synthetic clips. Real transcription and the AI edit box need API keys.
 
 ## Setup
 
@@ -12,7 +12,34 @@ copy config\.env.example config\.env   # then paste your keys
 uv run python -m editor check
 ```
 
-## Use
+## Web app (review from your Mac)
+
+On the Predator:
+
+```bash
+uv run python -m editor serve
+```
+
+It prints the address. By default it binds to the Predator's **Tailscale IP**, so only your Tailscale devices can reach it. On the Mac, open `http://<that-ip>:8000`. Windows may ask once to allow Python through the firewall: allow it for private networks.
+
+What you can do there:
+
+- **Upload** any number of files and set their order. Roles are auto-detected and can be overridden; notes are optional.
+- **Transcript:**
+  - click a word to jump the preview there;
+  - drag or Shift+click to select;
+  - **X** cuts, **R** restores, **E** edits the caption text, **Ctrl+Z** undoes.
+- **Ask AI** in plain English or Hinglish ("price wala part hata do"). The request becomes validated edit operations, and the whole request is one undo step.
+- **Per clip:** choose Fill (crop) or Fit + blur (good for screen recordings).
+- **Hook text** shown at the top for the first 3 s.
+- **Render final** builds the 1080×1920 version. **Download** gets the MP4, and there's an `.srt` download too.
+- **Delete media** after you've uploaded the Short. It frees the disk space and keeps the small edit files.
+
+Every edit re-renders a 540p preview in the background (about 3–5 s). Rapid edits are merged into one render.
+
+To use it from your LAN as well: `serve --host 0.0.0.0`.
+
+## CLI
 
 ```bash
 # Files are joined in the order given. Retakes are detected across clip boundaries too.

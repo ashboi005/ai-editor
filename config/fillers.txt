@@ -1,0 +1,18 @@
+# Single-word fillers that are always cut (lowercase, no punctuation).
+uh
+um
+umm
+uhh
+hmm
+hm
+mm
+aaa
+aa
+ah
+er
+erm
+# Multi-word fillers: write them with spaces.
+you know
+i mean
+# Words that are fillers only in some contexts are NOT listed here
+# (e.g. "matlab", "toh", "basically", "like"); the LLM pass decides those.

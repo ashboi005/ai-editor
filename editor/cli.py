@@ -1,0 +1,111 @@
+"""Command line entry point.
+
+  python -m editor run talk1.mp4 talk2.mp4 screen.png [--final] [--no-llm] [--fixture words.json]
+  python -m editor render <job> [--final]     re-render after editing words.json / plan.json
+  python -m editor replan <job>               rebuild cuts + captions from an edited words.json
+  python -m editor check                      verify ffmpeg, NVENC, fonts and API keys
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+from editor import ff, llm
+from editor.config import secret, settings
+from editor.job import Job
+from editor.models import Clip, Role, Word
+
+
+def _roles(pairs: list[str]) -> dict[str, Role]:
+    out = {}
+    for p in pairs or []:
+        name, _, role = p.rpartition("=")
+        out[name] = Role(role)
+    return out
+
+
+def cmd_run(a) -> int:
+    from editor.pipeline import run
+    files = [Path(f) for f in a.files]
+    for f in files:
+        if not f.exists():
+            print(f"File not found: {f}", file=sys.stderr)
+            return 2
+    job, stats = run(files, fixture=Path(a.fixture) if a.fixture else None, use_llm=not a.no_llm,
+                     quality="final" if a.final else "preview", name=a.name, roles=_roles(a.role))
+    print(json.dumps(stats, indent=2))
+    return 0
+
+
+def cmd_render(a) -> int:
+    from editor.pipeline import render_job
+    out = render_job(Job.open(a.job), "final" if a.final else "preview")
+    print(out)
+    return 0
+
+
+def cmd_replan(a) -> int:
+    from editor.pipeline import plan_from_words
+    job = Job.open(a.job)
+    plan = plan_from_words(job, job.load("clips.json", list[Clip]), job.load("words.json", list[Word]))
+    print(f"plan v{plan.version}: {len(plan.ranges)} ranges, {len(plan.captions)} caption groups")
+    return 0
+
+
+def cmd_check(_a) -> int:
+    s = settings()
+    ok = True
+
+    def line(label: str, good: bool, detail: str = "") -> None:
+        nonlocal ok
+        ok &= good or label.startswith("key ")
+        print(f"  [{'ok' if good else '--'}] {label}{(' - ' + detail) if detail else ''}")
+
+    print("Tools")
+    try:
+        ff.run(["-version"])
+        line("ffmpeg", True)
+    except Exception as e:  # noqa: BLE001
+        line("ffmpeg", False, str(e))
+    line("NVENC (h264_nvenc)", ff.nvenc_available(), "falls back to libx264 if missing")
+    line("caption font", Path(s.captions.font_file).exists(), s.captions.font_file)
+    print("API keys (config/.env)")
+    for k in ["DEEPGRAM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "EXA_API_KEY", "PEXELS_API_KEY"]:
+        line(f"key {k}", bool(secret(k)))
+    print(f"LLM providers ready: {', '.join(llm.available()) or 'none'}")
+    return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    p = argparse.ArgumentParser(prog="editor", description="AI Shorts editor")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="edit a new Short from one or more files (in order)")
+    r.add_argument("files", nargs="+")
+    r.add_argument("--final", action="store_true", help="render full 1080x1920 instead of a preview")
+    r.add_argument("--no-llm", action="store_true", help="skip the LLM polish pass")
+    r.add_argument("--fixture", help="use a transcript JSON instead of calling an API (testing)")
+    r.add_argument("--name", help="short name added to the job folder")
+    r.add_argument("--role", action="append", metavar="FILE=ROLE",
+                   help="override a file's role: talk, broll or still (repeatable)")
+    r.set_defaults(fn=cmd_run)
+
+    rr = sub.add_parser("render", help="re-render an existing job")
+    rr.add_argument("job")
+    rr.add_argument("--final", action="store_true")
+    rr.set_defaults(fn=cmd_render)
+
+    rp = sub.add_parser("replan", help="rebuild cuts/captions after editing words.json")
+    rp.add_argument("job")
+    rp.set_defaults(fn=cmd_replan)
+
+    c = sub.add_parser("check", help="verify tools and keys")
+    c.set_defaults(fn=cmd_check)
+
+    a = p.parse_args(argv)
+    return a.fn(a)

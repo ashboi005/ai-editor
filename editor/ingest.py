@@ -1,0 +1,91 @@
+"""Ingest: classify each uploaded file, make constant-frame-rate proxies, extract speech audio."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from editor import ff
+from editor.config import settings
+from editor.job import Job
+from editor.models import Clip, Role
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".heic"}
+# Clips quieter than this on average are treated as having no speech.
+SPEECH_DB = -45.0
+# Proxies are capped at this many pixels on the long edge (final output is 1080x1920).
+PROXY_LONG_EDGE = 1920
+
+
+def classify(src: Path, info: dict) -> tuple[Role, bool]:
+    """Return (role, has_audio) for a file."""
+    if src.suffix.lower() in IMAGE_EXT:
+        return Role.still, False
+    streams = info.get("streams", [])
+    has_video = any(s.get("codec_type") == "video" for s in streams)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    if not has_video:
+        raise ValueError(f"{src.name}: no video stream (audio-only files are not supported as clips)")
+    if not has_audio:
+        return Role.broll, False
+    level = ff.mean_volume_db(src)
+    return (Role.talk if level is not None and level > SPEECH_DB else Role.broll), True
+
+
+def display_size(info: dict) -> tuple[int, int]:
+    v = next(s for s in info["streams"] if s.get("codec_type") == "video")
+    w, h = int(v["width"]), int(v["height"])
+    if abs(ff.rotation(v)) % 180 == 90:
+        w, h = h, w
+    return w, h
+
+
+def ingest(job: Job, files: list[Path], roles: dict[str, Role] | None = None,
+           notes: dict[str, str] | None = None) -> list[Clip]:
+    """Process uploads in the given order. `roles` / `notes` are keyed by file name."""
+    roles, notes = roles or {}, notes or {}
+    fps = settings().video.fps
+    clips: list[Clip] = []
+    for i, src in enumerate(files, start=1):
+        src = src.resolve()
+        info = ff.probe(src)
+        role, has_audio = classify(src, info)
+        role = roles.get(src.name, role)
+        w, h = display_size(info)
+        duration = float(info.get("format", {}).get("duration") or 0.0)
+        cid = f"c{i}"
+        clip = Clip(id=cid, src=str(src), role=role, width=w, height=h, duration=duration,
+                    has_audio=has_audio, note=notes.get(src.name, ""))
+        clip.frame = "fitblur" if clip.landscape else "fill"
+
+        if role == Role.still:
+            dest = job.media_dir / f"{cid}{src.suffix.lower()}"
+            shutil.copy2(src, dest)
+            clip.media = dest.relative_to(job.dir).as_posix()
+        else:
+            proxy = job.media_dir / f"{cid}.mp4"
+            scale = (f"scale='if(gt(iw,ih),min({PROXY_LONG_EDGE},iw),-2)'"
+                     f":'if(gt(iw,ih),-2,min({PROXY_LONG_EDGE},ih))'")
+            args = ["-i", str(src), "-map", "0:v:0", "-vf", f"fps={fps},{scale},setsar=1"]
+            args += ff.video_encoder_args("proxy")
+            if has_audio:
+                args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2"]
+            args += ["-movflags", "+faststart", str(proxy)]
+            ff.run(args)
+            clip.media = proxy.relative_to(job.dir).as_posix()
+            # Re-probe the proxy: its duration is what all timestamps refer to.
+            pinfo = ff.probe(proxy)
+            clip.duration = float(pinfo["format"]["duration"])
+            clip.width, clip.height = display_size(pinfo)
+
+            if role == Role.talk:
+                flac = job.media_dir / f"{cid}.flac"
+                ff.run(["-i", str(proxy), "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                        "-c:a", "flac", str(flac)])
+                clip.audio = flac.relative_to(job.dir).as_posix()
+        clips.append(clip)
+
+    if not any(c.role == Role.talk for c in clips):
+        raise ValueError("No clip with speech found. Mark at least one clip as 'talk'.")
+    job.save("clips.json", clips)
+    return clips

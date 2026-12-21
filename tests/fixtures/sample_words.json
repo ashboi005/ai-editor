@@ -1,0 +1,43 @@
+{
+  "c1": [
+    {"text": "Hello", "start": 0.50, "end": 0.80},
+    {"text": "doston,", "start": 0.85, "end": 1.30},
+    {"text": "um", "start": 1.40, "end": 1.60},
+    {"text": "aaj", "start": 1.70, "end": 1.90},
+    {"text": "hum", "start": 1.95, "end": 2.15},
+    {"text": "baat", "start": 2.20, "end": 2.45},
+    {"text": "karenge", "start": 2.50, "end": 2.90},
+    {"text": "yeh", "start": 3.00, "end": 3.15},
+    {"text": "naya", "start": 3.20, "end": 3.45},
+    {"text": "phone", "start": 3.50, "end": 3.80},
+    {"text": "yeh", "start": 4.70, "end": 4.85},
+    {"text": "naya", "start": 4.90, "end": 5.10},
+    {"text": "phone", "start": 5.15, "end": 5.45},
+    {"text": "बहुत", "start": 5.50, "end": 5.80},
+    {"text": "fast", "start": 5.85, "end": 6.20},
+    {"text": "hai.", "start": 6.25, "end": 6.50},
+    {"text": "rtx", "start": 8.50, "end": 8.90},
+    {"text": "4050", "start": 8.95, "end": 9.50},
+    {"text": "wala", "start": 9.55, "end": 9.80},
+    {"text": "laptop.", "start": 9.85, "end": 10.30},
+    {"text": "aur", "start": 10.60, "end": 10.80},
+    {"text": "iska", "start": 10.85, "end": 11.10},
+    {"text": "price", "start": 11.15, "end": 11.50}
+  ],
+  "c2": [
+    {"text": "aur", "start": 0.60, "end": 0.80},
+    {"text": "iska", "start": 0.85, "end": 1.10},
+    {"text": "price", "start": 1.15, "end": 1.50},
+    {"text": "sirf", "start": 1.55, "end": 1.80},
+    {"text": "fifty", "start": 1.85, "end": 2.20},
+    {"text": "thousand", "start": 2.25, "end": 2.70},
+    {"text": "hai.", "start": 2.75, "end": 3.00},
+    {"text": "subscribe", "start": 3.50, "end": 3.90},
+    {"text": "karna", "start": 3.95, "end": 4.20},
+    {"text": "mat", "start": 4.25, "end": 4.50},
+    {"text": "sorry", "start": 4.80, "end": 5.10},
+    {"text": "subscribe", "start": 5.80, "end": 6.20},
+    {"text": "zaroor", "start": 6.25, "end": 6.60},
+    {"text": "karna.", "start": 6.65, "end": 7.10}
+  ]
+}

@@ -1,0 +1,90 @@
+# All tunables live here. Paths are relative to the project root.
+
+[paths]
+jobs_dir = "jobs"
+glossary = "config/glossary.txt"
+fillers = "config/fillers.txt"
+
+[video]
+width = 1080
+height = 1920
+fps = 30
+preview_width = 540
+preview_height = 960
+# h264_nvenc on the RTX 4050; falls back to libx264 automatically if NVENC is unavailable.
+encoder = "h264_nvenc"
+final_cq = 19
+final_preset = "p5"
+preview_preset = "p1"
+audio_bitrate = "192k"
+target_lufs = -14.0
+
+[transcribe]
+# deepgram | groq | fixture
+provider = "deepgram"
+fallback = "groq"
+deepgram_model = "nova-3"
+# "multi" = code-switched Hinglish. Use "en" for pure English videos.
+language = "multi"
+groq_whisper_model = "whisper-large-v3-turbo"
+
+[clean]
+# Gaps between words longer than this (seconds) are tightened.
+max_gap = 0.45
+# Padding kept before the first / after the last word of each kept range.
+pad = 0.12
+# Fuzzy similarity (0-100) above which an earlier phrase counts as a retake of a later one.
+retake_similarity = 70
+# How many following phrases to compare each phrase against.
+retake_lookahead = 3
+# Pause (s) that splits phrases for retake detection.
+phrase_pause = 0.6
+# Phrases shorter than this many words followed by a restart are false starts.
+false_start_max_words = 4
+# Audio fade at every cut (seconds) to avoid clicks.
+cut_fade = 0.02
+
+[captions]
+font_name = "Arial Black"
+font_file = "C:/Windows/Fonts/ariblk.ttf"
+font_size = 72
+uppercase = true
+max_words = 3
+max_chars = 16
+# Gap (s) that forces a new caption group.
+group_pause = 0.35
+# ASS colours are &HAABBGGRR
+primary_colour = "&H00FFFFFF"
+highlight_colour = "&H0000E1FF"
+outline_colour = "&H00000000"
+outline = 6
+shadow = 2
+highlight_scale = 112
+# Vertical position of the caption baseline, as a fraction of frame height from the top.
+position_y = 0.70
+
+[llm]
+# Providers are tried in order. All use OpenAI-compatible chat endpoints.
+order = ["groq", "gemini"]
+timeout = 60
+
+[llm.groq]
+base_url = "https://api.groq.com/openai/v1"
+model = "openai/gpt-oss-120b"
+key_env = "GROQ_API_KEY"
+strict_schema = true
+# gpt-oss is a reasoning model; low effort keeps calls fast and cheap.
+extra = { reasoning_effort = "low" }
+
+[llm.gemini]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+# Verify the exact free-tier model id in AI Studio once you have a key.
+model = "gemini-3.1-flash-lite"
+key_env = "GEMINI_API_KEY"
+strict_schema = false
+
+[llm.ollama]
+base_url = "http://localhost:11434/v1"
+model = "qwen3.5:4b"
+key_env = ""
+strict_schema = false

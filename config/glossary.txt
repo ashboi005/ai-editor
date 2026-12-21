@@ -1,0 +1,12 @@
+# One term per line. Sent to Deepgram as keyterms and to the LLM for correct casing.
+# Add the brands, games and names you say often (aim for 20-50).
+RTX
+NVIDIA
+PlayStation
+PS5
+Xbox
+Snapdragon
+iPhone
+Android
+GTA 6
+Steam Deck

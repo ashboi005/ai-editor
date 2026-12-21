@@ -64,7 +64,8 @@ def _caption_text(p: Placed, upper: bool) -> str:
     return _escape(t.upper() if upper else t)
 
 
-def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: float) -> Path:
+def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: float,
+              hook: str | None = None) -> Path:
     c = settings().captions
     v = settings().video
     W, H = v.width, v.height
@@ -85,10 +86,17 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Cap,{c.font_name},{c.font_size},{c.primary_colour},{c.highlight_colour},"
         f"{c.outline_colour},&H80000000,0,0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,60,60,0,1",
+        # Hook: white text on a solid box near the top, shown at the start.
+        f"Style: Hook,{c.font_name},{int(c.font_size * 0.8)},&H00FFFFFF,&H00FFFFFF,&H00141414,"
+        f"&H00141414,0,0,0,0,100,100,0,0,3,18,0,8,80,80,{int(H * 0.12)},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
+    if hook and hook.strip():
+        hook_text = _escape(hook.strip().upper() if c.uppercase else hook.strip())
+        lines.append(f"Dialogue: 1,{_ts(0)},{_ts(min(c.hook_seconds, total))},Hook,,0,0,0,,"
+                     f"{{\\fad(150,250)}}{hook_text}")
 
     gps = [[by_id[i] for i in g if i in by_id] for g in groups]
     gps = [g for g in gps if g]

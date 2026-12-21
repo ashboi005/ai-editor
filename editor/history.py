@@ -1,0 +1,66 @@
+"""Undo history: a snapshot of the editable JSON state before every change.
+
+Only small JSON files are copied (a few KB each), never media.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import datetime
+
+from editor.job import Job
+
+STATE_FILES = ["words.json", "plan.json", "clips.json"]
+MAX_SNAPSHOTS = 50
+
+
+def _dir(job: Job):
+    d = job.dir / "history"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _snapshots(job: Job):
+    return sorted((p for p in _dir(job).iterdir() if p.is_dir()), key=lambda p: p.name)
+
+
+def snapshot(job: Job, label: str) -> None:
+    """Save the current state so the next change can be undone."""
+    with job.lock:
+        snaps = _snapshots(job)
+        n = int(snaps[-1].name) + 1 if snaps else 1
+        d = _dir(job) / f"{n:04d}"
+        d.mkdir()
+        for name in STATE_FILES:
+            if job.has(name):
+                shutil.copy2(job.file(name), d / name)
+        (d / "meta.json").write_text(json.dumps(
+            {"label": label, "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
+        for old in snaps[: max(0, len(snaps) + 1 - MAX_SNAPSHOTS)]:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def undo(job: Job) -> str | None:
+    """Restore the most recent snapshot. Returns its label, or None if there is nothing to undo."""
+    with job.lock:
+        snaps = _snapshots(job)
+        if not snaps:
+            return None
+        last = snaps[-1]
+        for name in STATE_FILES:
+            if (last / name).exists():
+                shutil.copy2(last / name, job.file(name))
+        label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
+        shutil.rmtree(last, ignore_errors=True)
+        return label
+
+
+def entries(job: Job) -> list[str]:
+    out = []
+    for d in _snapshots(job):
+        try:
+            out.append(json.loads((d / "meta.json").read_text(encoding="utf-8")).get("label", ""))
+        except (OSError, ValueError):
+            out.append("")
+    return out

@@ -62,6 +62,17 @@ shadow = 2
 highlight_scale = 112
 # Vertical position of the caption baseline, as a fraction of frame height from the top.
 position_y = 0.70
+# How long the hook/title text stays on screen at the start (seconds).
+hook_seconds = 3.0
+
+[web]
+# "auto" = this machine's Tailscale IP (falls back to 127.0.0.1). Use "0.0.0.0" to allow your LAN too.
+host = "auto"
+port = 8000
+# Proxies are high quality, so uploaded originals are deleted right after ingest to save disk.
+delete_uploads_after_ingest = true
+# Warn in the UI when free disk space drops below this (GB).
+low_disk_gb = 15
 
 [llm]
 # Providers are tried in order. All use OpenAI-compatible chat endpoints.

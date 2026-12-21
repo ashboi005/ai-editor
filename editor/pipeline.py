@@ -42,57 +42,77 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
 
 
 def render_job(job: Job, quality: str = "preview") -> Path:
-    clips = job.load("clips.json", list[Clip])
-    words = job.load("words.json", list[Word])
-    plan = job.load("plan.json", EditPlan)
-    placed = place_words(words, plan.ranges)
-    length = total(plan.ranges)
-    cap.write_ass(placed, plan.captions, job.file("captions.ass"), length)
-    cap.write_srt(placed, plan.captions, job.file("captions.srt"))
-    return render(job, clips, plan.ranges, quality)
+    with job.lock:
+        clips = job.load("clips.json", list[Clip])
+        words = job.load("words.json", list[Word])
+        plan = job.load("plan.json", EditPlan)
+        placed = place_words(words, plan.ranges)
+        length = total(plan.ranges)
+        if not plan.ranges:
+            raise ValueError("Everything is cut - restore some words before rendering.")
+        cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text)
+        cap.write_srt(placed, plan.captions, job.file("captions.srt"))
+    out = render(job, clips, plan.ranges, quality)
+    job.set_status("ready", message=f"{quality} rendered",
+                   **{f"{quality}_version": plan.version})
+    return out
 
 
-def run(files: list[Path], *, fixture: Path | None = None, use_llm: bool = True,
-        quality: str = "preview", name: str | None = None,
-        roles: dict[str, Role] | None = None) -> tuple[Job, dict]:
+def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm: bool = True,
+            quality: str = "preview", roles: dict[str, Role] | None = None,
+            notes: dict[str, str] | None = None) -> dict:
+    """Run every stage on an existing job folder. Updates status.json as it goes."""
     t0 = time.time()
+    try:
+        job.set_status("processing", "ingest", f"Preparing {len(files)} file(s)")
+        clips = ingest(job, files, roles=roles, notes=notes)
+        log.info("Ingested %d clip(s): %s", len(clips),
+                 ", ".join(f"{c.id}={c.role.value}" for c in clips))
+
+        job.set_status("processing", "transcribe", "Transcribing speech")
+        transcript = transcribe(job, clips, fixture=fixture)
+        job.set_status("processing", "clean", "Removing fillers, retakes and pauses")
+        words = clean(transcript.words)
+
+        keep_together: list[list[int]] = []
+        llm_used = None
+        if use_llm and llm.available():
+            job.set_status("processing", "polish", "Cleaning captions with the LLM")
+            try:
+                keep_together, llm_used = polish.polish(words)
+            except llm.LLMUnavailable as e:
+                log.warning("Polish pass skipped: %s", e)
+        elif use_llm:
+            log.warning("No LLM API key configured; skipping polish pass.")
+        for w in words:
+            w.maybe = None
+        job.save("words.json", words)
+
+        plan = plan_from_words(job, clips, words, keep_together)
+        job.set_status("processing", "render", f"Rendering {quality}")
+        out = render_job(job, quality)
+
+        stats = {
+            "job": str(job.dir),
+            "output": str(out),
+            "transcriber": transcript.provider,
+            "llm": llm_used or "none",
+            "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
+            "seconds_out": round(total(plan.ranges), 2),
+            "cuts": dict(Counter(w.reason for w in words if w.cut)),
+            "cut_count": len(plan.ranges),
+            "caption_groups": len(plan.captions),
+            "elapsed_s": round(time.time() - t0, 1),
+        }
+        job.save("stats.json", stats)
+        job.set_status("ready", message="Ready for review")
+        return stats
+    except Exception as e:
+        job.set_status("error", message=str(e))
+        raise
+
+
+def run(files: list[Path], *, name: str | None = None, **kwargs) -> tuple[Job, dict]:
     job = Job.create(name)
     log.info("Job %s", job.dir)
-
-    clips = ingest(job, files, roles=roles)
-    log.info("Ingested %d clip(s): %s", len(clips), ", ".join(f"{c.id}={c.role.value}" for c in clips))
-
-    transcript = transcribe(job, clips, fixture=fixture)
-    words = clean(transcript.words)
-
-    keep_together: list[list[int]] = []
-    llm_used = None
-    if use_llm and llm.available():
-        try:
-            keep_together, llm_used = polish.polish(words)
-        except llm.LLMUnavailable as e:
-            log.warning("Polish pass skipped: %s", e)
-    elif use_llm:
-        log.warning("No LLM API key configured; skipping polish pass (captions use raw transcript text).")
-    for w in words:
-        w.maybe = None
-    job.save("words.json", words)
-
-    plan = plan_from_words(job, clips, words, keep_together)
-    out = render_job(job, quality)
-
-    talk_secs = sum(c.duration for c in clips if c.role == Role.talk)
-    stats = {
-        "job": str(job.dir),
-        "output": str(out),
-        "transcriber": transcript.provider,
-        "llm": llm_used or "none",
-        "talk_seconds_in": round(talk_secs, 2),
-        "seconds_out": round(total(plan.ranges), 2),
-        "cuts": dict(Counter(w.reason for w in words if w.cut)),
-        "cut_count": len(plan.ranges),
-        "caption_groups": len(plan.captions),
-        "elapsed_s": round(time.time() - t0, 1),
-    }
-    job.save("stats.json", stats)
-    return job, stats
+    return job, process(job, files, **kwargs)

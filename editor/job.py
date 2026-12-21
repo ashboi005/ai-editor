@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
@@ -14,6 +16,17 @@ from editor.config import path, settings
 
 T = TypeVar("T")
 
+_locks: dict[str, threading.RLock] = {}
+_locks_guard = threading.Lock()
+
+
+def jobs_root() -> Path:
+    """Where jobs live. EDITOR_JOBS_DIR overrides settings (used by tests)."""
+    override = os.environ.get("EDITOR_JOBS_DIR")
+    root = Path(override) if override else path(settings().paths.jobs_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
 
 class Job:
     def __init__(self, directory: Path):
@@ -23,18 +36,27 @@ class Job:
     @classmethod
     def create(cls, name: str | None = None) -> "Job":
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-") if name else ""
-        jid = f"{stamp}-{slug}" if slug else stamp
-        return cls(path(settings().paths.jobs_dir) / jid)
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-")[:40] if name else ""
+        base = f"{stamp}-{slug}" if slug else stamp
+        root = jobs_root()
+        jid, n = base, 2
+        while (root / jid).exists():
+            jid, n = f"{base}-{n}", n + 1
+        return cls(root / jid)
 
     @classmethod
     def open(cls, ref: str) -> "Job":
-        p = Path(ref)
-        if not p.is_dir():
-            p = path(settings().paths.jobs_dir) / ref
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", ref):
+            p = Path(ref)
+        else:
+            p = jobs_root() / ref
         if not p.is_dir():
             raise FileNotFoundError(f"No job folder: {ref}")
         return cls(p)
+
+    @classmethod
+    def all(cls) -> list["Job"]:
+        return [cls(p) for p in sorted(jobs_root().iterdir(), reverse=True) if p.is_dir()]
 
     @property
     def id(self) -> str:
@@ -43,6 +65,12 @@ class Job:
     @property
     def media_dir(self) -> Path:
         return self.dir / "media"
+
+    @property
+    def lock(self) -> threading.RLock:
+        """Serializes edits to one job's JSON state across web requests and the worker."""
+        with _locks_guard:
+            return _locks.setdefault(str(self.dir), threading.RLock())
 
     def file(self, name: str) -> Path:
         return self.dir / name
@@ -53,7 +81,9 @@ class Job:
             text = data.model_dump_json(indent=2)
         else:
             text = json.dumps(_dump(data), indent=2, ensure_ascii=False)
-        p.write_text(text, encoding="utf-8")
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)  # atomic, so a reader never sees a half-written file
         return p
 
     def load(self, name: str, kind: type[T]) -> T:
@@ -62,6 +92,20 @@ class Job:
 
     def has(self, name: str) -> bool:
         return self.file(name).exists()
+
+    # ---- status (what the UI polls) -------------------------------------------------
+    def status(self) -> dict:
+        if self.has("status.json"):
+            try:
+                return json.loads(self.file("status.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        return {"state": "ready" if self.has("plan.json") else "new", "stage": "", "message": ""}
+
+    def set_status(self, state: str, stage: str = "", message: str = "", **extra) -> None:
+        data = {**self.status(), "state": state, "stage": stage, "message": message,
+                "updated": datetime.now().isoformat(timespec="seconds"), **extra}
+        self.save("status.json", data)
 
 
 def _dump(obj):

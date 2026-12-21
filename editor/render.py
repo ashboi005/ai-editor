@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -91,7 +92,7 @@ def build_graph(clips: list[Clip], ranges: list[Range], W: int, H: int, fps: int
 
 
 def render(job: Job, clips: list[Clip], ranges: list[Range], quality: str = "preview",
-           captions_file: str | None = "captions.ass") -> Path:
+           captions_file: str | None = "captions.ass", out_name: str | None = None) -> Path:
     v = settings().video
     W, H = (v.preview_width, v.preview_height) if quality == "preview" else (v.width, v.height)
 
@@ -107,12 +108,19 @@ def render(job: Job, clips: list[Clip], ranges: list[Range], quality: str = "pre
 
     out_dir = job.dir / "out"
     out_dir.mkdir(exist_ok=True)
-    out = out_dir / f"{quality}.mp4"
+    out = out_dir / (out_name or f"{quality}.mp4")
+    # Write under a hidden temp name and rename when complete, so nothing (the web UI,
+    # a download) can ever pick up a half-written file.
+    tmp = out_dir / f".tmp_{out.name}"
     args = [*inputs, "-/filter_complex", graph_file.name, "-map", "[vout]", "-map", "[aout]",
             *ff.video_encoder_args(quality), "-r", str(v.fps),
             "-c:a", "aac", "-b:a", v.audio_bitrate, "-movflags", "+faststart",
-            out.relative_to(job.dir).as_posix()]
+            tmp.relative_to(job.dir).as_posix()]
     # Run inside the job folder so the ass= filter can use a plain relative path
     # (Windows drive letters need painful escaping inside filter graphs).
-    ff.run(args, cwd=job.dir)
+    try:
+        ff.run(args, cwd=job.dir)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out

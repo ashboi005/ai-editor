@@ -208,7 +208,8 @@ async function mutate(path, body) {
   if (busy) return;
   busy = true;
   try {
-    const res = await api(`/api/jobs/${encodeURIComponent(JOB)}${path}`, { json: body });
+    // Always POST with a JSON body (undo has no payload; without a body api() would send a GET).
+    const res = await api(`/api/jobs/${encodeURIComponent(JOB)}${path}`, { json: body ?? {} });
     setState(res.state || res);
     return res;
   } catch (e) {
@@ -353,9 +354,12 @@ function tick() {
     }
     nowId = id;
   }
-  if (!video.paused) requestAnimationFrame(tick);
 }
-video.addEventListener("play", () => requestAnimationFrame(tick));
+// Smooth updates while playing; timeupdate (~4/s) keeps it right when rAF is throttled
+// (background tab or hidden pane).
+function loop() { tick(); if (!video.paused) requestAnimationFrame(loop); }
+video.addEventListener("play", () => requestAnimationFrame(loop));
+video.addEventListener("timeupdate", tick);
 video.addEventListener("seeked", tick);
 
 load();

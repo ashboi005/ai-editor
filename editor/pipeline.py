@@ -52,10 +52,29 @@ def render_job(job: Job, quality: str = "preview") -> Path:
             raise ValueError("Everything is cut - restore some words before rendering.")
         cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text)
         cap.write_srt(placed, plan.captions, job.file("captions.srt"))
-    out = render(job, clips, plan.ranges, quality)
+    # A new file per version: the browser never sees a half-written file, and Windows
+    # never has to overwrite a file the web server may be streaming.
+    name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
+    out = render(job, clips, plan.ranges, quality, out_name=name)
     job.set_status("ready", message=f"{quality} rendered",
-                   **{f"{quality}_version": plan.version})
+                   **{f"{quality}_version": plan.version, f"{quality}_file": name})
+    for old in (job.dir / "out").glob(f"{quality}*.mp4"):
+        if old.name != name:
+            try:
+                old.unlink()
+            except OSError:
+                pass  # still being streamed; it'll be removed after the next render
     return out
+
+
+def latest_output(job: Job, quality: str) -> Path | None:
+    """The newest completed render of this quality, if any."""
+    name = job.status().get(f"{quality}_file")
+    if name and (job.dir / "out" / name).exists():
+        return job.dir / "out" / name
+    # Temp files start with ".tmp_", so this glob only ever sees completed renders.
+    files = sorted((job.dir / "out").glob(f"{quality}*.mp4"), key=lambda p: p.stat().st_mtime)
+    return files[-1] if files else None
 
 
 def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm: bool = True,

@@ -20,7 +20,7 @@ from editor.ai_edit import ai_edit
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
 from editor.models import Role
-from editor.pipeline import process, render_job
+from editor.pipeline import latest_output, process, render_job
 from editor.worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -230,12 +230,13 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     @app.get("/api/jobs/{job_id}/download/{kind}")
     def download(job_id: str, kind: str):
         job = get_job(job_id)
-        files = {"final": ("out/final.mp4", "video/mp4"), "srt": ("captions.srt", "text/plain")}
-        if kind not in files:
+        if kind == "final":
+            p, mime = latest_output(job, "final"), "video/mp4"
+        elif kind == "srt":
+            p, mime = job.dir / "captions.srt", "text/plain"
+        else:
             raise HTTPException(404)
-        rel, mime = files[kind]
-        p = job.dir / rel
-        if not p.exists():
+        if p is None or not p.exists():
             raise HTTPException(404, "Not rendered yet")
         ext = ".mp4" if kind == "final" else ".srt"
         return FileResponse(p, media_type=mime, filename=f"{job.id}{ext}")

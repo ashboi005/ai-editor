@@ -11,7 +11,7 @@ from pathlib import Path
 from editor import history
 from editor.job import Job
 from editor.models import Clip, EditPlan, Word
-from editor.pipeline import plan_from_words
+from editor.pipeline import latest_output, plan_from_words
 from editor.timeline import place_words, total
 
 FRAMES = {"fill", "fitblur"}
@@ -73,7 +73,16 @@ def set_hook(job: Job, text: str, label: str = "Hook text") -> EditPlan:
 
 
 def undo(job: Job) -> str | None:
-    return history.undo(job)
+    with job.lock:
+        current = job.load("plan.json", EditPlan).version if job.has("plan.json") else 0
+        label = history.undo(job)
+        if label is not None and job.has("plan.json"):
+            # Versions only ever go up, so a preview rendered for an undone edit
+            # can never be mistaken for the restored state.
+            plan = job.load("plan.json", EditPlan)
+            plan.version = current + 1
+            job.save("plan.json", plan)
+        return label
 
 
 def ui_state(job: Job) -> dict:
@@ -97,9 +106,9 @@ def ui_state(job: Job) -> dict:
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text}
     for q in ("preview", "final"):
-        f = job.dir / "out" / f"{q}.mp4"
-        if f.exists():
-            out[q] = {"url": f"/jobs/{job.id}/out/{q}.mp4?v={int(f.stat().st_mtime)}",
+        f = latest_output(job, q)
+        if f is not None:
+            out[q] = {"url": f"/jobs/{job.id}/out/{f.name}?v={int(f.stat().st_mtime)}",
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
     if job.has("stats.json"):
         out["stats"] = job.load("stats.json", dict)

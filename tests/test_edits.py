@@ -49,6 +49,16 @@ def test_undo_restores_previous_state(job):
     assert edits.undo(job) is None
 
 
+def test_plan_version_never_goes_backwards(job):
+    v0 = job.load("plan.json", EditPlan).version
+    edits.edit_words(job, cut=[5])
+    edits.undo(job)
+    v_after_undo = job.load("plan.json", EditPlan).version
+    assert v_after_undo == v0 + 2
+    edits.edit_words(job, cut=[6])
+    assert job.load("plan.json", EditPlan).version == v_after_undo + 1
+
+
 def test_set_frame_rejects_unknown(job):
     with pytest.raises(edits.EditError):
         edits.set_frame(job, "c1", "zoom")

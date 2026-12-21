@@ -152,6 +152,12 @@ def _overlay(plan: EditPlan, ov_id: str) -> Overlay:
     return ov
 
 
+def _with_overlay(overlays: list[Overlay], ov: Overlay) -> list[Overlay]:
+    """Add ov; a card already on any of the same words is replaced (cards never stack)."""
+    keep = [o for o in overlays if o.until_word < ov.at_word or o.at_word > ov.until_word]
+    return sorted(keep + [ov], key=lambda o: o.at_word)
+
+
 def add_overlay(job: Job, at_word: int, until_word: int, kind: str, query: str = "",
                 media: str | None = None, position: str = "top", label: str | None = None) -> EditPlan:
     """Add an image card. Searches the web for logo/photo (network, a few seconds)."""
@@ -182,7 +188,7 @@ def add_overlay(job: Job, at_word: int, until_word: int, kind: str, query: str =
         ov.asset = found[0].id
 
         def fn(p: EditPlan) -> None:
-            p.overlays = sorted(p.overlays + [ov], key=lambda o: o.at_word)
+            p.overlays = _with_overlay(p.overlays, ov)
         return edit_plan(job, label or f"Add {kind} '{ov.query or media}'", fn)
 
 
@@ -204,7 +210,7 @@ def add_overlay_upload(job: Job, at_word: int, until_word: int, data: bytes, fil
         ov.candidates, ov.asset = [asset.id], asset.id
 
         def fn(p: EditPlan) -> None:
-            p.overlays = sorted(p.overlays + [ov], key=lambda o: o.at_word)
+            p.overlays = _with_overlay(p.overlays, ov)
         return edit_plan(job, f"Add your image '{filename[:40]}'", fn)
 
 

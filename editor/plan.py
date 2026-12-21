@@ -173,6 +173,45 @@ def fallback(clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
     return plan
 
 
+def place_unused(clips: list[Clip], words: list[Word], plan: EditPlan) -> None:
+    """Every uploaded screenshot / recording should appear: give any the LLM skipped a ~3 s
+    cutaway in the largest gap between existing layouts."""
+    used = {s.media for s in plan.segments} | {c for o in plan.overlays for c in o.candidates}
+    missing = [c for c in clips if c.role != Role.talk and c.id not in used]
+    if not missing:
+        return
+    placed = place_words(words, plan.ranges)
+    if not placed:
+        return
+    busy = [(s.from_word, s.to_word) for s in plan.segments] + \
+           [(o.at_word, o.until_word) for o in plan.overlays]
+    for c in missing:
+        free = [p for p in placed if p.start > 1.0 and
+                not any(a - 2 <= p.word.id <= b + 2 for a, b in busy)]
+        if not free:
+            break
+        # Start of the longest run of free consecutive words.
+        runs, run = [], [free[0]]
+        for p in free[1:]:
+            if p.word.id == run[-1].word.id + 1:
+                run.append(p)
+            else:
+                runs.append(run)
+                run = [p]
+        runs.append(run)
+        best = max(runs, key=lambda r: r[-1].end - r[0].start)
+        end = 0
+        while end + 1 < len(best) and best[end + 1].end - best[0].start < 3.0:
+            end += 1
+        a, b = best[0].word.id, best[end].word.id
+        sid = f"s{len(plan.segments) + 1}"
+        while any(s.id == sid for s in plan.segments):
+            sid += "x"
+        plan.segments.append(Segment(id=sid, from_word=a, to_word=b, layout="cutaway", media=c.id))
+        busy.append((a, b))
+    plan.segments.sort(key=lambda s: s.from_word)
+
+
 def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
               use_llm: bool = True) -> tuple[EditPlan, str]:
     """Fill segments/overlays/music/hook. Returns (plan, provider or 'rules')."""
@@ -181,6 +220,7 @@ def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
         try:
             data, provider = llm.complete_json(SYSTEM, _context(clips, words, plan), SCHEMA, "visual_plan")
             validate(data, clips, words, plan)
+            place_unused(clips, words, plan)
         except llm.LLMUnavailable as e:
             log.warning("Visual plan via LLM failed, using rules: %s", e)
             fallback(clips, words, plan)

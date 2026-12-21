@@ -6,9 +6,17 @@ add words or reorder anything, so a bad answer can at worst produce a wrong capt
 
 from __future__ import annotations
 
+import logging
+import re
+
+from rapidfuzz import fuzz
+
 from editor import llm
+from editor.clean import norm
 from editor.config import read_list, settings
 from editor.models import Word
+
+log = logging.getLogger(__name__)
 
 SCHEMA = {
     "type": "object",
@@ -39,12 +47,18 @@ Return JSON with:
   * Write Hindi words (including any Devanagari) in casual Roman Hinglish as Indian creators type it: "yeh", "kaafi", "hai", "nahi", "bahut", "accha".
   * Fix casing/spelling of brands, products, games and tech terms (use the glossary). Example: "rtx" -> "RTX", "ps five" -> "PS" "5".
   * Keep punctuation minimal. Never translate Hindi to English.
-  * One output text per input word id. Never merge or split ids; if a term spans ids, give each id its part.
-- cut: ids to remove. Include MAYBE:retake words that are an abandoned attempt of a later line, and pure filler uses of "matlab", "toh", "basically", "like", "na", "haan" (only when they add nothing).
+  * One output text per input word id, describing THAT id only. Never shift text to neighbouring ids.
+    If one id holds several merged words ("Aajhumbate"), put all of them in that one id: "aaj hum baat".
+    If a term spans ids ("ps", "five"), give each id its own part ("PS", "5").
+- cut: ids to remove. ONLY (a) MAYBE:retake words that are an abandoned attempt of a later line, and (b) pure filler uses of "matlab", "toh", "basically", "like", "na", "haan", "so", "actually", "yaar" (only when they add nothing). Never cut a word because it looks misspelled or garbled - it is real speech the transcriber misheard: fix its display text instead (e.g. "Humbet" -> "hum baat", "ISCA" -> "iska").
 - restore: ids flagged CUT that clearly should stay (rare; only for obvious rule mistakes).
 - keep_together: groups of consecutive ids that form one term and must stay on the same caption (e.g. ["GTA","6"], ["Steam","Deck"]).
 
 Be conservative: when unsure, do not cut. Return empty arrays when nothing applies."""
+
+
+LLM_FILLERS = {"matlab", "toh", "to", "basically", "like", "na", "haan", "han", "so", "actually",
+               "yaar", "yar", "achha", "accha", "acha", "ok", "okay", "right", "uh", "um", "hmm"}
 
 
 def _flag(w: Word) -> str:
@@ -65,16 +79,48 @@ def polish(words: list[Word]) -> tuple[list[list[int]], str]:
     return _valid_groups(data.get("keep_together", []), words), provider
 
 
+def _sim(a: str, b: str) -> float:
+    a, b = norm(a).replace(" ", ""), norm(b).replace(" ", "")
+    return fuzz.ratio(a, b) if a and b else 0.0
+
+
+def aligned_displays(words: list[Word], items: list[dict]) -> dict[int, str]:
+    """Keep only caption changes that belong to their own word. An LLM sometimes shifts text
+    onto neighbouring ids (one fix spread over the next words), which would put every later
+    caption under the wrong word. Text that matches a neighbour better than its own word is
+    dropped; if many are dropped the whole response is treated as misaligned."""
+    idx = {w.id: i for i, w in enumerate(words)}
+    out, rejected = {}, 0
+    for item in items:
+        wid, text = item.get("id"), str(item.get("text", "")).strip()
+        if wid not in idx or not text:
+            continue
+        i = idx[wid]
+        own = words[i].text
+        if not re.search(r"[A-Za-z0-9]", own):
+            out[wid] = text  # Devanagari etc.: transliteration can't be compared by spelling
+            continue
+        s_own = max(_sim(own, text), fuzz.partial_ratio(norm(text), norm(own)) if len(norm(text)) >= 3 else 0)
+        s_near = max((_sim(words[j].text, text) for j in range(max(0, i - 3), min(len(words), i + 4))
+                      if j != i), default=0.0)
+        if s_near > s_own + 15 and s_own < 60:
+            rejected += 1
+            continue
+        out[wid] = text
+    if items and rejected >= max(2, len(items) // 4):
+        log.warning("Polish captions look misaligned (%d of %d rejected); ignoring them", rejected, len(items))
+        return {}
+    return out
+
+
 def apply(words: list[Word], data: dict) -> None:
     by_id = {w.id: w for w in words}
-    for item in data.get("display", []):
-        w = by_id.get(item.get("id"))
-        text = str(item.get("text", "")).strip()
-        if w and text:
-            w.display = text
+    for wid, text in aligned_displays(words, data.get("display", [])).items():
+        by_id[wid].display = text
     for wid in data.get("cut", []):
         w = by_id.get(wid)
-        if w and not w.cut:
+        # The LLM may only cut flagged retakes and known fillers; anything else is real speech.
+        if w and not w.cut and (w.maybe or norm(w.text) in LLM_FILLERS):
             w.cut, w.reason = True, "llm"
     for wid in data.get("restore", []):
         w = by_id.get(wid)

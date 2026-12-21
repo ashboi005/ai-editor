@@ -148,10 +148,37 @@ def test_make_plan_uses_llm_and_falls_back(job, monkeypatch):
     monkeypatch.setattr(plan.llm, "complete_json", lambda *a, **k: (
         {"segments": [], "overlays": [], "music": {"mood": "", "energy": "low"}, "hook": "Hi"}, "groq"))
     out, provider = plan.make_plan(job, clips, words, p)
-    assert provider == "groq" and out.hook_text == "Hi" and out.segments == []
+    assert provider == "groq" and out.hook_text == "Hi"
+    assert sorted(s.media for s in out.segments) == ["c2", "c3"]  # unused media placed anyway
 
     def boom(*a, **k):
         raise plan.llm.LLMUnavailable("down")
     monkeypatch.setattr(plan.llm, "complete_json", boom)
     out, provider = plan.make_plan(job, clips, words, p)
     assert provider == "rules" and len(out.segments) == 2
+
+
+def test_place_unused_media_after_llm():
+    clips, words, p = words_and_plan()
+    plan.validate({"segments": [{"from_word": 2, "to_word": 8, "layout": "cutaway", "media": "c2", "zoom": 1.0}],
+                   "overlays": [], "music": {"mood": "", "energy": "low"}, "hook": ""}, clips, words, p)
+    plan.place_unused(clips, words, p)
+    assert sorted(s.media for s in p.segments) == ["c2", "c3"]
+    c3 = next(s for s in p.segments if s.media == "c3")
+    assert c3.from_word > 10
+
+
+def test_transcript_retry_without_keyterms():
+    from pathlib import Path
+    from editor.transcribe import _robust
+    calls = []
+
+    def fake(audio, kt):
+        calls.append(list(kt))
+        n = 5 if kt else 40
+        return [{"text": "w", "start": i * 0.5, "end": i * 0.5 + 0.4} for i in range(n)]
+    out = _robust(fake, Path("a.flac"), 20.0, ["PS5"])
+    assert len(out) == 40 and calls == [["PS5"], []]
+    calls.clear()
+    _robust(lambda a, kt: calls.append(kt) or [{"text": "w", "start": 19, "end": 19.5}], Path("a.flac"), 20.0, ["x"])
+    assert len(calls) == 1  # full coverage -> no retry

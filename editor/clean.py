@@ -17,6 +17,9 @@ from editor.models import Clip, Range, Word
 SENTENCE_END = re.compile(r"[.?!।]$")
 # Phrases that signal "I'm redoing the previous line".
 CUES = ["cut", "cut cut", "sorry", "ek baar phir", "phir se", "once again", "one more time"]
+# Single-word cues that can also sit mid-sentence: "iska price, sorry, iska price ..."
+SPLIT_CUES = {"sorry", "cut"}
+MAYBE_MAX_WORDS = 10
 
 
 def norm(text: str) -> str:
@@ -62,6 +65,7 @@ def split_phrases(words: list[Word], pause: float) -> list[Phrase]:
             continue
         if cur and prev is not None and (
             w.clip != prev.clip or w.start - prev.end > pause or SENTENCE_END.search(prev.text.strip())
+            or _cue_edge(prev, w)
         ):
             phrases.append(Phrase(cur))
             cur = []
@@ -70,6 +74,19 @@ def split_phrases(words: list[Word], pause: float) -> list[Phrase]:
     if cur:
         phrases.append(Phrase(cur))
     return phrases
+
+
+def _marked(w: Word) -> bool:
+    return bool(re.search(r"[,.;:!?।-]$", w.text.strip()))
+
+
+def _cue_edge(prev: Word, w: Word) -> bool:
+    """Split around a mid-sentence cue word set off by punctuation or a short pause."""
+    if norm(w.text) in SPLIT_CUES and (_marked(prev) or w.start - prev.end > 0.25 or _marked(w)):
+        return True
+    if norm(prev.text) in SPLIT_CUES and (_marked(prev) or w.start - prev.end > 0.25):
+        return True
+    return False
 
 
 def cue_kind(p: Phrase) -> tuple[str | None, int]:
@@ -120,12 +137,24 @@ def mark_retakes(words: list[Word]) -> None:
         kind, k = cue_kind(p)
         spoken = [w for w in p.words if norm(w.text)]
         if kind == "only":
-            # "sorry" on its own: drop it and the line before it (the one being redone).
+            # "sorry" on its own: drop it and the part before it that gets redone.
+            prev = phrases[i - 1] if i > 0 else None
+            nxt = phrases[i + 1] if i + 1 < len(phrases) else None
+            n = tail_restart(prev, nxt, max(threshold, 85)) if prev and nxt else 0
+            if n:
+                # "... iska price, sorry, iska price around" -> only the restarted words go.
+                for w in [w for w in prev.words if norm(w.text)][-n:]:
+                    _cut(w, "retake")
+            elif prev and len(prev.tokens) <= 8:
+                for w in prev.words:
+                    _cut(w, "retake")
+            elif prev:
+                # Long line before it and no clear restart: could be a real "sorry".
+                for w in p.words:
+                    w.maybe = "cue"
+                continue
             for w in p.words:
                 _cut(w, "cue")
-            if i > 0:
-                for w in phrases[i - 1].words:
-                    _cut(w, "retake")
             continue
         if kind == "end":
             # "subscribe karna mat sorry": the whole attempt plus the cue goes.
@@ -156,7 +185,8 @@ def mark_retakes(words: list[Word]) -> None:
                 for w in tail:
                     _cut(w, "false_start")
                 continue
-        if best >= maybe_floor:
+        if best >= maybe_floor and len(p.tokens) <= MAYBE_MAX_WORDS:
+            # Long phrases are never offered to the LLM as a whole: too much real content at stake.
             for w in p.words:
                 w.maybe = "retake"
 

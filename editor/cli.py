@@ -88,6 +88,7 @@ def cmd_serve(a) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per image download is noise
     p = argparse.ArgumentParser(prog="editor", description="AI Shorts editor")
     sub = p.add_subparsers(dest="cmd", required=True)
 

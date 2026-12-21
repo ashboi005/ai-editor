@@ -131,3 +131,14 @@ def test_set_layout_trims_overlapping(job):
     assert [(s.from_word, s.to_word, s.layout) for s in segs] == [
         (2, 4, "cutaway"), (5, 6, "split"), (7, 10, "cutaway")]
     assert len({s.id for s in segs}) == 3
+
+
+def test_new_card_replaces_overlapping_one(job, tmp_path):
+    from PIL import Image
+    import io
+    buf = io.BytesIO(); Image.new("RGB", (800, 600), "red").save(buf, "PNG")
+    edits.add_overlay_upload(job, 10, 12, buf.getvalue(), "a.png")
+    edits.add_overlay_upload(job, 20, 21, buf.getvalue(), "b.png")
+    edits.add_overlay_upload(job, 11, 13, buf.getvalue(), "c.png")
+    ovs = job.load("plan.json", EditPlan).overlays
+    assert [(o.at_word, o.until_word) for o in ovs] == [(11, 13), (20, 21)]

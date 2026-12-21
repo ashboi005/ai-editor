@@ -36,7 +36,8 @@ def test_full_fixture_cleanup():
     assert reasons[2] == "filler"                                   # um
     assert {reasons[i] for i in (7, 8, 9)} == {"false_start"}       # first "yeh naya phone"
     assert {reasons[i] for i in (20, 21, 22)} == {"false_start"}    # "aur iska price" across clips
-    assert {reasons[i] for i in (30, 31, 32, 33)} == {"cue"}        # "subscribe karna mat sorry"
+    assert all(i in reasons for i in (30, 31, 32, 33))              # "subscribe karna mat sorry"
+    assert reasons[33] == "cue"
 
 
 def test_ranges_drop_cuts_and_tighten_silence():
@@ -65,7 +66,7 @@ def test_polish_apply_respects_ids():
     apply(words, {"display": [{"id": 13, "text": "bahut"}, {"id": 999, "text": "x"}],
                   "cut": [0], "restore": [2], "keep_together": []})
     assert words[13].shown == "bahut"
-    assert words[0].cut and words[0].reason == "llm"
+    assert not words[0].cut  # "Hello" is real speech: the LLM may not cut it
     assert not words[2].cut  # restore works on rule cuts
 
 
@@ -79,3 +80,43 @@ def test_short_common_phrase_not_flagged():
              Word(id=6, clip="c1", text="hai.", start=2.45, end=2.7)]
     clean(words)
     assert not any(w.cut for w in words)
+
+
+def test_llm_may_only_cut_fillers_and_flagged_retakes():
+    from editor.models import Word
+    from editor.polish import apply
+    ws = [Word(id=0, clip="c1", text="Humbet", start=0, end=.3),
+          Word(id=1, clip="c1", text="basically,", start=.3, end=.6),
+          Word(id=2, clip="c1", text="price", start=.6, end=.9, maybe="retake")]
+    apply(ws, {"display": [{"id": 0, "text": "hum baat"}], "cut": [0, 1, 2], "restore": []})
+    assert [w.cut for w in ws] == [False, True, True]
+    assert ws[0].display == "hum baat"
+
+
+def _ws(text, gap=0.05):
+    out, t = [], 0.0
+    for i, tok in enumerate(text.split()):
+        out.append(Word(id=i, clip="c1", text=tok, start=t, end=t + 0.3))
+        t += 0.3 + gap
+    return out
+
+
+def test_mid_sentence_sorry_cuts_only_the_restart():
+    from editor.clean import mark_retakes
+    ws = _ws("so basically leak ke hisaab se iska price around $500 hoga iska price, sorry, "
+             "iska price around $500 hoga aur NVIDIA ka naya card")
+    mark_retakes(ws)
+    cut = [w.text for w in ws if w.cut]
+    assert cut == ["iska", "price,", "sorry,"]
+
+
+def test_misaligned_llm_captions_are_rejected():
+    from editor.polish import aligned_displays
+    ws = _ws("Hey guys, Aajhumbate karenj Sony kanei PlayStation 6k baray main")
+    shifted = [{"id": 2, "text": "aaj"}, {"id": 3, "text": "hum"}, {"id": 4, "text": "baate"},
+               {"id": 5, "text": "karenge"}, {"id": 6, "text": "Sony"}, {"id": 7, "text": "PlayStation"},
+               {"id": 8, "text": "6K"}, {"id": 9, "text": "baare"}]
+    assert aligned_displays(ws, shifted) == {}
+    good = [{"id": 2, "text": "aaj hum baat"}, {"id": 3, "text": "karenge"}, {"id": 5, "text": "ke naye"},
+            {"id": 7, "text": "6K"}, {"id": 8, "text": "baare"}, {"id": 9, "text": "mein"}]
+    assert aligned_displays(ws, good) == {i["id"]: i["text"] for i in good}

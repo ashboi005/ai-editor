@@ -383,6 +383,10 @@ def ui_state(job: Job) -> dict:
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
     if job.has("stats.json"):
         out["stats"] = job.load("stats.json", dict)
+    if job.has("review.json"):
+        rv = job.load("review.json", dict)
+        rv["frames"] = [f"/jobs/{job.id}/{f}" for f in rv.get("frames", [])]
+        out["review"] = rv
     out["library"] = [{"file": t.file, "title": t.title or Path(t.file).stem, "mood": t.mood,
                        "energy": t.energy, "duration": round(t.duration)}
                       for t in music_mod.load_manifest()]

@@ -11,7 +11,7 @@ let busy = false;           // a request is in flight
 
 const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], ["clean", "Removing fillers & retakes"],
                 ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
-                ["assets", "Finding images"], ["render", "Rendering preview"]];
+                ["assets", "Finding images"], ["render", "Rendering preview"], ["review", "AI review"]];
 const LAYOUT_NAMES = { cutaway: "full-screen media", split: "split", bubble: "face bubble", face: "zoom" };
 
 document.title = `Edit · ${JOB}`;
@@ -98,6 +98,7 @@ function render() {
   renderSegments();
   renderOverlays();
   renderMusic();
+  renderReview();
   renderTranscript();
   showDisk();
 }
@@ -199,6 +200,26 @@ function renderMusic() {
 function findUrl(q) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q || ""); }
 let activeOv = null;   // the image card last clicked: Ctrl+V replaces its picture
 
+function renderReview() {
+  const box = $("#review");
+  $("#breview").disabled = !S.plan || S.status.state === "archived" || BUSY.has(S.status.state);
+  const rv = S.review;
+  if (!rv) { box.innerHTML = '<div class="muted">Not reviewed yet. Runs automatically after processing when an AI key is set.</div>'; return; }
+  const stale = S.plan && rv.plan_version !== S.plan.version && !(rv.auto?.applied?.length);
+  const autoN = (rv.auto?.applied || []).length;
+  box.innerHTML = `
+    <div class="rvhead"><b class="score s${rv.score >= 8 ? "hi" : rv.score >= 5 ? "mid" : "lo"}">${rv.score}/10</b>
+      <span>${esc(rv.summary)}</span></div>
+    <div class="muted small">${esc(rv.backend)} · ${esc(rv.at.replace("T", " "))}${autoN ? ` · auto-fixed ${autoN}` : ""}${stale ? " · edit changed since" : ""}</div>
+    ${rv.issues.length ? rv.issues.map((it, i) => `
+      <div class="issue sev-${it.severity} ${it.applied ? "done" : ""}">
+        <a href="#" data-jumpt="${it.t}">${fmtTime(it.t)}</a>
+        <span class="grow">${esc(it.problem)}${it.notes?.length ? `<br><span class="muted small">${esc(it.notes.join(" "))}</span>` : ""}</span>
+        ${it.applied ? '<span class="muted small">fixed</span>' :
+          it.ops.length ? `<button data-rvapply="${i}" title="${esc(it.ops.map(o => o.op).join(", "))}">Apply</button>` : '<span class="muted small">for you</span>'}
+      </div>`).join("") : '<div class="muted">No problems found.</div>'}`;
+}
+
 function renderSelbar2() {
   const ready = S.plan && S.status.state !== "archived";
   $("#selbar2").hidden = !ready || !sel.size;
@@ -252,7 +273,9 @@ function renderTranscript() {
     if (ovOf[w.id] && ovOf[w.id].at_word === w.id) html += `<span class="ovtag" title="image card ${esc(ovOf[w.id].id)}">${esc(ovOf[w.id].id)}</span>`;
     const title = w.cut ? `cut: ${w.reason || "manual"}` + (w.display ? ` · caption: ${w.display}` : "")
                         : (w.display && w.display !== w.text ? `heard: ${w.text}` : `${fmtTime(w.t)}`);
-    html += `<span class="${cls.join(" ")}" data-id="${w.id}" title="${esc(title)}">${esc(w.display ?? w.text)}</span> `;
+    if (w.display === "") cls.push("nocap");
+    const label = w.display === "" ? w.text : (w.display ?? w.text);
+    html += `<span class="${cls.join(" ")}" data-id="${w.id}" title="${esc(w.display === "" ? "caption hidden (audio kept)" : title)}">${esc(label)}</span> `;
   }
   box.innerHTML = html;
   kept = S.words.filter(w => !w.cut && w.t != null).sort((a, b) => a.t - b.t);
@@ -503,6 +526,14 @@ document.addEventListener("change", async e => {
 });
 document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltxt").textContent = e.target.value + " dB"; });
 document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
+
+$("#breview").onclick = () => mutate("/review");
+document.addEventListener("click", e => {
+  const a = e.target.closest("[data-rvapply]");
+  if (a) mutate("/review/apply", { index: +a.dataset.rvapply });
+  const j = e.target.closest("[data-jumpt]");
+  if (j) { e.preventDefault(); if (!previewStale()) video.currentTime = +j.dataset.jumpt; }
+});
 
 $("#srt").onclick = () => { location.href = `/api/jobs/${encodeURIComponent(JOB)}/download/srt`; };
 $("#cleanup").onclick = async () => {

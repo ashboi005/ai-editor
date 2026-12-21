@@ -131,6 +131,23 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
         job.set_status("processing", "render", f"Rendering {quality}")
         out = render_job(job, quality)
 
+        reviewed = None
+        if use_llm and settings().get("review", {}).get("enabled", False):
+            from editor import review  # late import: review builds on edits, which imports this module
+            if review.available():
+                job.set_status("processing", "review", "AI review of the preview")
+                try:
+                    rv = review.review(job)
+                    reviewed = {"backend": rv["backend"], "score": rv["score"],
+                                "issues": len(rv["issues"]), "auto_fixed": len(rv.get("auto", {}).get("applied", []))}
+                    if reviewed["auto_fixed"]:
+                        job.set_status("processing", "render", "Rendering preview with AI review fixes")
+                        out = render_job(job, quality)
+                except Exception as e:  # noqa: BLE001 - a failed review must never fail the job
+                    log.warning("AI review failed: %s", e)
+                    reviewed = {"error": str(e)[:300]}
+        plan = job.load("plan.json", EditPlan)
+
         stats = {
             "job": str(job.dir),
             "output": str(out),
@@ -140,6 +157,7 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
             "segments": len(plan.segments),
             "overlays": len(plan.overlays),
             "music": plan.music.track if plan.music else None,
+            "review": reviewed,
             "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
             "seconds_out": round(total(plan.ranges), 2),
             "cuts": dict(Counter(w.reason for w in words if w.cut)),

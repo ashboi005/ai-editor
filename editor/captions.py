@@ -69,7 +69,8 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
     c = settings().captions
     v = settings().video
     W, H = v.width, v.height
-    by_id = {p.word.id: p for p in placed}
+    # A caption set to "" is hidden (audio stays, e.g. stray letters of a misheard word).
+    by_id = {p.word.id: p for p in placed if p.word.display != ""}
     x, y = W // 2, int(H * c.position_y)
 
     lines = [
@@ -132,7 +133,8 @@ def _bgr(ass_colour: str) -> str:
 
 
 def write_srt(placed: list[Placed], groups: list[list[int]], out: Path) -> Path:
-    by_id = {p.word.id: p for p in placed}
+    # A caption set to "" is hidden (audio stays, e.g. stray letters of a misheard word).
+    by_id = {p.word.id: p for p in placed if p.word.display != ""}
 
     def ts(t: float) -> str:
         ms = max(0, int(round(t * 1000)))

@@ -77,6 +77,29 @@ pexels_results = 6
 # Max overlays per second of video (0.25 = at most one every 4 s).
 max_per_second = 0.2
 
+[review]
+# AI review after the first preview: a stronger model checks captions, cuts, layouts and
+# image cards (with still frames of the preview) and fixes what it can.
+enabled = true
+# Tried in order; unavailable ones are skipped. "agy" = Antigravity CLI (headless -p mode).
+backends = ["agy", "gemini", "text"]
+agy_command = "agy"
+# Uses your Antigravity sign-in (run `agy` once to log in; `agy usage` shows quota).
+# Helium = stronger, Hydrogen = lighter/faster. Suffix = effort: low|medium|high|xhigh.
+agy_model = "gemini-helium-medium"
+agy_timeout = 300
+# Tested live: 3-flash-preview with low reasoning reviews in ~15 s; the others are fallbacks
+# (bigger models are often "high demand" 503 on the free tier).
+gemini_models = ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"]
+gemini_reasoning = "low"
+gemini_timeout = 60   # seconds per model before trying the next one
+# Apply safe fixes automatically (one undo step). Other fixes become one-click suggestions.
+auto_apply = true
+auto_ops = ["caption", "restore", "swap_image", "search_image", "remove_image", "remove_layout", "layout", "hook"]
+frames = 8          # evenly spaced frames, plus one per layout / image card
+max_frames = 14
+frame_width = 360
+
 [web]
 # "auto" = this machine's Tailscale IP (falls back to 127.0.0.1). Use "0.0.0.0" to allow your LAN too.
 host = "auto"

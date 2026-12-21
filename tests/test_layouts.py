@@ -115,3 +115,42 @@ def test_missing_media_falls_back_to_face(job_with_media):
     job.save("plan.json", plan)
     out = render_job(job, "preview")
     assert out.exists()
+
+
+def test_review_auto_applies_safe_fixes_and_suggests_the_rest(job_with_media, monkeypatch):
+    from editor import review
+    job = job_with_media
+    render_job(job, "preview")
+    seen = {}
+
+    def fake_gemini(context, frames):
+        seen["frames"] = len(frames)
+        seen["context"] = context
+        return {"summary": "ok", "score": 6, "issues": [
+            {"severity": "medium", "t": 1.0, "problem": "misheard", "ops": [
+                {"operation": "caption", "word_ids": [3], "value": "AAJ"}]},       # aliases
+            {"severity": "high", "t": 4.0, "problem": "retake left", "ops": [
+                {"op": "cut", "ids": [10, 11], "text": "", "target": ""}]},          # not auto
+            {"severity": "low", "t": 2.0, "problem": "bad id", "ops": [
+                {"op": "caption", "ids": [9999], "text": "x", "target": ""}]},
+        ]}, "gemini:test"
+    monkeypatch.setattr(review, "available", lambda: ["gemini"])
+    monkeypatch.setattr(review, "run_gemini", fake_gemini)
+    rv = review.review(job)
+    assert seen["frames"] >= 3 and "Transcript (id" in seen["context"]
+    assert [i["applied"] for i in rv["issues"]] == [True, False, False]
+    words = {w.id: w for w in job.load("words.json", list[Word])}
+    assert words[3].display == "AAJ" and not words[10].cut
+    assert rv["issues"][2]["ops"] == [] and rv["issues"][2]["notes"]
+
+    review.apply_one(job, 1)
+    words = {w.id: w for w in job.load("words.json", list[Word])}
+    assert words[10].cut and words[11].cut
+    assert job.load("review.json", dict)["issues"][1]["applied"]
+
+
+def test_review_extracts_json_from_cli_wrappers():
+    from editor.review import _extract_json
+    inner = '{"summary": "s", "score": 7, "issues": []}'
+    assert _extract_json(json.dumps({"response": "Here you go:\n```json\n" + inner + "\n```"}))["score"] == 7
+    assert _extract_json("noise " + inner + " trailing")["summary"] == "s"

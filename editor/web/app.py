@@ -81,6 +81,10 @@ class OverlayPatch(BaseModel):
     until_word: int | None = None
 
 
+class IndexBody(BaseModel):
+    index: int
+
+
 class MusicBody(BaseModel):
     enabled: bool | None = None
     mood: str | None = None
@@ -105,6 +109,11 @@ def free_gb() -> float:
 
 def folder_mb(p: Path) -> float:
     return round(sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 1e6, 1)
+
+
+def _reviewers() -> list[str]:
+    from editor import review
+    return review.available()
 
 
 def create_app(worker: Worker | None = None) -> FastAPI:
@@ -152,6 +161,7 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     def info():
         return {"free_gb": free_gb(), "low_disk_gb": settings().web.low_disk_gb,
                 "llm": llm.available(),
+                "reviewers": _reviewers(),
                 "transcriber_ready": bool(secret("DEEPGRAM_API_KEY") or secret("GROQ_API_KEY"))}
 
     @app.get("/api/jobs")
@@ -294,6 +304,33 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     def post_music(job_id: str, body: MusicBody):
         return edit(get_job(job_id), edits.set_music, enabled=body.enabled, mood=body.mood,
                     track=body.track, volume_db=body.volume_db, next_track=body.next)
+
+    @app.post("/api/jobs/{job_id}/review")
+    def post_review(job_id: str):
+        job = get_job(job_id)
+        if not job.has("plan.json"):
+            raise HTTPException(400, "Job hasn't finished processing")
+        from editor import review
+
+        def task():
+            job.set_status("rendering", "review", "AI review: rendering preview")
+            plan_v = job.load("plan.json", dict)["version"]
+            if job.status().get("preview_version") != plan_v:
+                render_job(job, "preview")
+            job.set_status("rendering", "review", "AI review: checking the edit")
+            rv = review.review(job)
+            if rv.get("auto", {}).get("applied"):
+                job.set_status("rendering", "preview", "Rendering AI review fixes")
+                render_job(job, "preview")
+            else:
+                job.set_status("ready", message=f"AI review done ({len(rv['issues'])} notes)")
+        worker.submit(job, "review", task, coalesce=True, queued_message="AI review queued")
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/review/apply")
+    def post_review_apply(job_id: str, body: IndexBody):
+        from editor import review
+        return edit(get_job(job_id), review.apply_one, body.index)
 
     @app.post("/api/jobs/{job_id}/ai")
     def post_ai(job_id: str, body: PromptBody):

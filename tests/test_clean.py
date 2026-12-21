@@ -120,3 +120,12 @@ def test_misaligned_llm_captions_are_rejected():
     good = [{"id": 2, "text": "aaj hum baat"}, {"id": 3, "text": "karenge"}, {"id": 5, "text": "ke naye"},
             {"id": 7, "text": "6K"}, {"id": 8, "text": "baare"}, {"id": 9, "text": "mein"}]
     assert aligned_displays(ws, good) == {i["id"]: i["text"] for i in good}
+
+
+def test_caption_fix_never_changes_a_number():
+    from editor.polish import aligned_displays, changes_number
+    assert changes_number("six", "5") and changes_number("PS4", "PS5")
+    assert not changes_number("six", "6") and not changes_number("rtx", "RTX")
+    ws = _ws("PlayStation six aa raha")
+    assert aligned_displays(ws, [{"id": 1, "text": "6"}]) == {1: "6"}
+    assert 1 not in aligned_displays(ws, [{"id": 1, "text": "5"}])

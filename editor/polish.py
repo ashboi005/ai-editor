@@ -47,6 +47,7 @@ Return JSON with:
   * Write Hindi words (including any Devanagari) in casual Roman Hinglish as Indian creators type it: "yeh", "kaafi", "hai", "nahi", "bahut", "accha".
   * Fix casing/spelling of brands, products, games and tech terms (use the glossary). Example: "rtx" -> "RTX", "ps five" -> "PS" "5".
   * Keep punctuation minimal. Never translate Hindi to English.
+  * Never change WHAT was said, only how it is written: numbers stay the same number ("six" -> "6", never "5"), names stay the same name. The glossary is for spelling, not for guessing.
   * One output text per input word id, describing THAT id only. Never shift text to neighbouring ids.
     If one id holds several merged words ("Aajhumbate"), put all of them in that one id: "aaj hum baat".
     If a term spans ids ("ps", "five"), give each id its own part ("PS", "5").
@@ -84,6 +85,25 @@ def _sim(a: str, b: str) -> float:
     return fuzz.ratio(a, b) if a and b else 0.0
 
 
+NUMBER_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+                "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6,
+                "saat": 7, "aath": 8, "nau": 9, "das": 10}
+
+
+def _numbers(text: str) -> set[int]:
+    t = norm(text)
+    out = {int(n) for n in re.findall(r"\d+", t)}
+    out |= {NUMBER_WORDS[w] for w in t.split() if w in NUMBER_WORDS}
+    return out
+
+
+def changes_number(own: str, new: str) -> bool:
+    """True if a caption fix turns one number into a different one ("six" -> "5")."""
+    a, b = _numbers(own), _numbers(new)
+    return bool(a and b and a != b)
+
+
 def aligned_displays(words: list[Word], items: list[dict]) -> dict[int, str]:
     """Keep only caption changes that belong to their own word. An LLM sometimes shifts text
     onto neighbouring ids (one fix spread over the next words), which would put every later
@@ -97,6 +117,9 @@ def aligned_displays(words: list[Word], items: list[dict]) -> dict[int, str]:
             continue
         i = idx[wid]
         own = words[i].text
+        if changes_number(own, text):
+            rejected += 1
+            continue
         if not re.search(r"[A-Za-z0-9]", own):
             out[wid] = text  # Devanagari etc.: transliteration can't be compared by spelling
             continue

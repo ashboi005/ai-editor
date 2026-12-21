@@ -53,7 +53,7 @@ SYSTEM = """You are the edit assistant inside a short-form video editor. The use
 Words:
 - cut: remove words. ids = word ids to remove ("remove the part about X", "cut the first sentence").
 - restore: bring back removed words. ids = word ids currently CUT.
-- caption: change how ONE word appears in captions. ids = [word id], text = new caption text. Audio doesn't change.
+- caption: change how ONE word appears in captions. ids = [word id], text = new caption text ("" hides that word's caption, e.g. stray letters of a misheard word). Audio doesn't change.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
 - frame: how a talk clip is framed. target = clip id, text = "fill" (crop) or "fitblur" (whole frame over blur).
@@ -117,7 +117,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
         target = str(op.get("target", "")).strip()
         if kind in ("cut", "restore") and ids:
             good.append({"op": kind, "ids": ids})
-        elif kind == "caption" and len(ids) == 1 and text:
+        elif kind == "caption" and len(ids) == 1:
+            # Empty text hides that word's caption (the audio stays).
             good.append({"op": kind, "ids": ids, "text": text})
         elif kind == "frame" and target in clip_ids and text in FRAMES:
             good.append({"op": kind, "target": target, "text": text})

@@ -156,3 +156,18 @@ def test_layouts_images_music_api(client, clips, media, monkeypatch, tmp_path):
     assert s["overlays"] == []
     s = client.post(f"{base}/undo", json={}).json()["state"]
     assert len(s["overlays"]) == 1
+
+
+def test_music_library_api(client, media):
+    with open(media["song"], "rb") as f:
+        r = client.post("/api/music/upload", files=[("files", ("My Song.mp3", f, "audio/mpeg"))])
+    assert r.status_code == 200 and r.json()["tracks"] == 1
+    lib = client.get("/api/music").json()
+    t = lib["tracks"][0]
+    assert t["file"] == "My_Song.mp3" and t["duration"] > 29 and "hype" in lib["moods"]
+    r = client.post("/api/music/track", params={"file": t["file"]}, json={"mood": "Chill", "energy": "low"})
+    assert r.json()["mood"] == "chill"
+    assert client.post("/api/music/track", params={"file": "x.mp3"}, json={"mood": "a"}).status_code == 404
+    bad = client.post("/api/music/upload", files=[("files", ("x.exe", b"MZ", "application/octet-stream"))])
+    assert bad.status_code == 400
+    assert client.get("/music/My_Song.mp3").status_code == 200

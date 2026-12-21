@@ -86,6 +86,15 @@ def cmd_serve(a) -> int:
     return 0
 
 
+def cmd_music(a) -> int:
+    from editor import music
+    tracks = music.scan() if a.action == "scan" else music.load_manifest()
+    for t in tracks:
+        print(f"{t.file:40.40}  {t.mood:10} {t.energy:6} {t.bpm:5.0f} bpm  {t.lufs:6.1f} LUFS  {t.duration:5.0f}s")
+    print(f"{len(tracks)} track(s) in {music.music_dir()}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per image download is noise
@@ -113,6 +122,10 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("check", help="verify tools and keys")
     c.set_defaults(fn=cmd_check)
+
+    m = sub.add_parser("music", help="music library: 'scan' measures new tracks in music/")
+    m.add_argument("action", choices=["scan", "list"])
+    m.set_defaults(fn=cmd_music)
 
     s = sub.add_parser("serve", help="start the review web app")
     s.add_argument("--host", help='default from settings: "auto" = Tailscale IP')

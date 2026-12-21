@@ -112,3 +112,109 @@ def resolve(music: Music | None) -> tuple[Path, float] | None:
         return None
     track = next((t for t in load_manifest() if t.file == music.track), None)
     return path, (track.lufs if track else -14.0)
+
+
+# ---- library scan --------------------------------------------------------------------------
+MOODS = ["hype", "chill", "tech", "dramatic", "happy", "dark", "lofi", "epic"]
+
+
+def _decode(path: Path, rate: int = 11025, seconds: float = 90.0):
+    """Mono float32 samples of the first `seconds` of a track."""
+    import subprocess
+
+    import numpy as np
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-t", str(seconds),
+                          "-i", str(path), "-ac", "1", "-ar", str(rate), "-f", "f32le", "-"],
+                         capture_output=True, check=True)
+    return np.frombuffer(out.stdout, dtype=np.float32), rate
+
+
+def estimate_bpm(samples, rate: int) -> float:
+    """Tempo from the autocorrelation of a spectral-flux onset envelope (60-180 BPM)."""
+    import numpy as np
+    n, hop = 1024, 256
+    if len(samples) < rate * 5:
+        return 0.0
+    frames = np.lib.stride_tricks.sliding_window_view(samples, n)[::hop] * np.hanning(n)
+    mag = np.abs(np.fft.rfft(frames, axis=1))
+    flux = np.maximum(0.0, np.diff(np.log1p(mag), axis=0)).sum(axis=1)
+    flux = flux - flux.mean()
+    if not flux.any():
+        return 0.0
+    ac = np.correlate(flux, flux, mode="full")[len(flux) - 1:]
+    fps = rate / hop
+    lo, hi = int(fps * 60 / 180), int(fps * 60 / 60)
+    lags = np.arange(lo, hi)
+    # Periodic music correlates at every multiple of the beat; a log-normal prior centred on
+    # 120 BPM (one octave wide) picks the musically likely one.
+    prior = np.exp(-0.5 * np.log2((60 * fps / lags) / 120.0) ** 2)
+    lag = int(lags[np.argmax(ac[lo:hi] * prior)])
+    bpm = 60 * fps / lag
+    # Prefer the usual 80-160 range when a half/double tempo fits.
+    while bpm < 80:
+        bpm *= 2
+    while bpm > 160:
+        bpm /= 2
+    return round(bpm, 1)
+
+
+def measure_lufs(path: Path) -> float:
+    import re
+    import subprocess
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-af",
+                        "loudnorm=print_format=json", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    m = re.search(r'"input_i"\s*:\s*"(-?[\d.]+|-inf)"', r.stderr)
+    if not m or m.group(1) == "-inf":
+        return -14.0
+    return float(m.group(1))
+
+
+def guess_mood(rel: Path) -> str:
+    """Mood from the sub-folder (music/hype/track.mp3) or a mood word in the file name."""
+    if len(rel.parts) > 1:
+        return rel.parts[0].lower()
+    stem = rel.stem.lower()
+    return next((m for m in MOODS if m in stem), "unsorted")
+
+
+def scan(progress=print) -> list[Track]:
+    """Add new files to the manifest (measured), drop entries whose file is gone.
+    Moods/energy you edited are kept."""
+    from editor import ff
+    root = music_dir()
+    old = {t.file: t for t in load_manifest()}
+    files = sorted(p for p in root.rglob("*") if p.suffix.lower() in AUDIO_EXT and p.is_file())
+    out: list[Track] = []
+    for p in files:
+        rel = p.relative_to(root)
+        key = rel.as_posix()
+        if key in old and old[key].duration > 0:
+            out.append(old[key])
+            continue
+        progress(f"Measuring {key} ...")
+        try:
+            dur = float(ff.probe(p)["format"]["duration"])
+            samples, rate = _decode(p)
+            bpm = estimate_bpm(samples, rate)
+            lufs = measure_lufs(p)
+        except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the scan
+            progress(f"  skipped: {e}")
+            continue
+        energy = "high" if bpm >= 125 else "low" if 0 < bpm < 90 else "medium"
+        out.append(Track(file=key, title=rel.stem.replace("_", " "), mood=guess_mood(rel),
+                         energy=energy, bpm=bpm, lufs=round(lufs, 1), duration=round(dur, 2)))
+    save_manifest(out)
+    return out
+
+
+def update_track(file: str, **fields) -> Track:
+    tracks = load_manifest()
+    t = next((t for t in tracks if t.file == file), None)
+    if t is None:
+        raise KeyError(file)
+    for k, v in fields.items():
+        if v is not None and k in ("title", "mood", "energy", "source", "license"):
+            setattr(t, k, str(v).strip().lower() if k == "mood" else str(v).strip())
+    save_manifest(tracks)
+    return t

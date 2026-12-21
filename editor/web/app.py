@@ -81,6 +81,12 @@ class OverlayPatch(BaseModel):
     until_word: int | None = None
 
 
+class TrackBody(BaseModel):
+    mood: str | None = None
+    energy: str | None = None
+    title: str | None = None
+
+
 class IndexBody(BaseModel):
     index: int
 
@@ -163,6 +169,37 @@ def create_app(worker: Worker | None = None) -> FastAPI:
                 "llm": llm.available(),
                 "reviewers": _reviewers(),
                 "transcriber_ready": bool(secret("DEEPGRAM_API_KEY") or secret("GROQ_API_KEY"))}
+
+    @app.get("/api/music")
+    def music_library():
+        tracks = music_mod.load_manifest()
+        moods = sorted({t.mood for t in tracks} | set(music_mod.MOODS))
+        return {"tracks": [t.model_dump() for t in tracks], "moods": moods}
+
+    @app.post("/api/music/track")
+    def music_track(file: str, body: TrackBody):
+        if body.energy and body.energy not in ("low", "medium", "high"):
+            raise HTTPException(400, "energy must be low, medium or high")
+        try:
+            return music_mod.update_track(file, mood=body.mood, energy=body.energy, title=body.title).model_dump()
+        except KeyError:
+            raise HTTPException(404, "No such track")
+
+    @app.post("/api/music/scan")
+    def music_scan():
+        return {"tracks": len(music_mod.scan(progress=lambda m: None))}
+
+    @app.post("/api/music/upload")
+    async def music_upload(files: list[UploadFile] = File(...)):
+        root = music_mod.music_dir()
+        for f in files:
+            name = SAFE_NAME.sub("_", Path(f.filename or "track").name)[-100:]
+            if Path(name).suffix.lower() not in music_mod.AUDIO_EXT:
+                raise HTTPException(400, f"{name}: not an audio file")
+            with open(root / name, "wb") as out:
+                while chunk := await f.read(4 * 1024 * 1024):
+                    out.write(chunk)
+        return {"tracks": len(music_mod.scan(progress=lambda m: None))}
 
     @app.get("/api/jobs")
     def list_jobs():

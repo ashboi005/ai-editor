@@ -4,11 +4,10 @@ __pycache__/
 .pytest_cache/
 config/.env
 jobs/
-music/*.mp3
-music/*.wav
-music/*.m4a
 samples/
 *.mp4
 *.mov
 !tests/fixtures/*.json
 .env
+music/*
+!music/README.md

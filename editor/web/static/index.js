@@ -108,3 +108,36 @@ async function loadJobs() {
   }
   loadJobs();
 })();
+
+
+// ---------------------------------------------------------------- music library
+async function loadMusic() {
+  try {
+    const lib = await api("/api/music");
+    $("#moodlist").innerHTML = lib.moods.map(m => `<option value="${esc(m)}">`).join("");
+    $("#tracks").innerHTML = lib.tracks.length ? lib.tracks.map(t => `
+      <div class="track" data-file="${esc(t.file)}">
+        <span class="tname" title="${esc(t.file)}">${esc(t.title || t.file)}</span>
+        <input class="tmood" list="moodlist" value="${esc(t.mood)}" title="Mood">
+        <select class="tenergy" title="Energy">${["low", "medium", "high"].map(e =>
+          `<option ${e === t.energy ? "selected" : ""}>${e}</option>`).join("")}</select>
+        <span class="muted small">${Math.round(t.bpm)} bpm · ${fmtTime(t.duration)}</span>
+        <audio controls preload="none" src="/music/${t.file.split("/").map(encodeURIComponent).join("/")}"></audio>
+      </div>`).join("") : '<div class="muted">No tracks yet.</div>';
+  } catch (e) { $("#tracks").textContent = e.message; }
+}
+$("#tracks").addEventListener("change", async e => {
+  const row = e.target.closest(".track"); if (!row) return;
+  const body = e.target.classList.contains("tmood") ? { mood: e.target.value } : { energy: e.target.value };
+  try { await api(`/api/music/track?file=${encodeURIComponent(row.dataset.file)}`, { json: body }); loadMusic(); }
+  catch (err) { alert(err.message); }
+});
+$("#mupload").addEventListener("change", async e => {
+  const fd = new FormData();
+  [...e.target.files].forEach(f => fd.append("files", f));
+  $("#tracks").innerHTML = '<div class="muted">Uploading and measuring…</div>';
+  const r = await fetch("/api/music/upload", { method: "POST", body: fd });
+  if (!r.ok) alert((await r.json()).detail || r.statusText);
+  e.target.value = ""; loadMusic();
+});
+loadMusic();

@@ -35,6 +35,16 @@
       <h2>Videos</h2>
       <div id="jobs" class="jobs"></div>
     </section>
+
+    <section class="card" id="library">
+      <div class="tbar">
+        <h2>Music library</h2>
+        <label class="button" title="Add royalty-free tracks (mp3, m4a, wav...)">Add tracks<input type="file" id="mupload" multiple accept="audio/*" hidden></label>
+      </div>
+      <div class="hint">Moods are what the AI picks from. Use a few simple ones (hype, chill, tech, dramatic...). Only add music you're allowed to use, e.g. the YouTube Audio Library.</div>
+      <datalist id="moodlist"></datalist>
+      <div id="tracks"></div>
+    </section>
   </main>
 
   <script src="/static/common.js"></script>

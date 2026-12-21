@@ -1,0 +1,289 @@
+"""Review web app (FastAPI). Open from the Mac over Tailscale: http://<predator-tailscale-ip>:8000"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from editor import edits, llm
+from editor.ai_edit import ai_edit
+from editor.config import secret, settings
+from editor.job import Job, jobs_root
+from editor.models import Role
+from editor.pipeline import process, render_job
+from editor.worker import Worker
+
+STATIC = Path(__file__).parent / "static"
+JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+# ---- request bodies ------------------------------------------------------------------
+class WordsBody(BaseModel):
+    cut: list[int] = []
+    restore: list[int] = []
+    display: dict[int, str] = {}
+    label: str | None = None
+
+
+class FrameBody(BaseModel):
+    frame: str
+
+
+class TextBody(BaseModel):
+    text: str = ""
+
+
+class PromptBody(BaseModel):
+    prompt: str
+
+
+class RenderBody(BaseModel):
+    quality: str = "preview"
+
+
+# ---- helpers -------------------------------------------------------------------------
+def get_job(job_id: str) -> Job:
+    if not JOB_ID.match(job_id):
+        raise HTTPException(400, "Bad job id")
+    p = jobs_root() / job_id
+    if not p.is_dir():
+        raise HTTPException(404, "Job not found")
+    return Job(p)
+
+
+def free_gb() -> float:
+    return round(shutil.disk_usage(jobs_root()).free / 1e9, 1)
+
+
+def folder_mb(p: Path) -> float:
+    return round(sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 1e6, 1)
+
+
+def create_app(worker: Worker | None = None) -> FastAPI:
+    worker = worker or Worker()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        worker.start()
+        # A job interrupted by a server restart would otherwise look busy forever.
+        for job in Job.all():
+            st = job.status().get("state")
+            if st in ("queued", "processing", "rendering"):
+                job.set_status("error" if not job.has("plan.json") else "ready",
+                               message="Interrupted by a server restart")
+        yield
+
+    app = FastAPI(title="AI Shorts Editor", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    def queue_render(job: Job, quality: str = "preview") -> None:
+        def task():
+            job.set_status("rendering", quality, f"Rendering {quality}")
+            render_job(job, quality)
+        worker.submit(job, f"render-{quality}", task, coalesce=True,
+                      queued_message=f"{quality.title()} render queued")
+
+    def state(job: Job) -> dict:
+        return edits.ui_state(job)
+
+    # ---- pages ---------------------------------------------------------------------
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/job/{job_id}")
+    def job_page(job_id: str):
+        get_job(job_id)
+        return FileResponse(STATIC / "job.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/jobs", StaticFiles(directory=jobs_root()), name="jobs")
+
+    # ---- API -----------------------------------------------------------------------
+    @app.get("/api/info")
+    def info():
+        return {"free_gb": free_gb(), "low_disk_gb": settings().web.low_disk_gb,
+                "llm": llm.available(),
+                "transcriber_ready": bool(secret("DEEPGRAM_API_KEY") or secret("GROQ_API_KEY"))}
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        out = []
+        for job in Job.all():
+            s = edits.ui_state(job)
+            out.append({"id": job.id, "status": s["status"], "plan": s.get("plan"),
+                        "clips": len(s.get("clips", [])), "final": "final" in s,
+                        "preview": s.get("preview", {}).get("url"), "mb": folder_mb(job.dir)})
+        return out
+
+    @app.post("/api/jobs")
+    async def create_job(files: list[UploadFile] = File(...), meta: str = Form("{}")):
+        try:
+            m = json.loads(meta)
+        except ValueError:
+            raise HTTPException(400, "meta must be JSON")
+        items = m.get("items", [])
+        if not files:
+            raise HTTPException(400, "No files")
+        job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
+        up = job.dir / "uploads"
+        up.mkdir(exist_ok=True)
+        saved, roles, notes = [], {}, {}
+        for i, f in enumerate(files):
+            name = f"{i + 1:02d}_{SAFE_NAME.sub('_', Path(f.filename or 'file').name)[-80:]}"
+            dest = up / name
+            with open(dest, "wb") as out:
+                while chunk := await f.read(4 * 1024 * 1024):
+                    out.write(chunk)
+            saved.append(dest)
+            item = items[i] if i < len(items) else {}
+            if item.get("role") in {r.value for r in Role}:
+                roles[name] = Role(item["role"])
+            if item.get("note"):
+                notes[name] = str(item["note"])[:200]
+        use_llm = bool(m.get("use_llm", True))
+        fixture = None
+        if m.get("fixture") and os.environ.get("EDITOR_ALLOW_FIXTURE") == "1":
+            fixture = Path(m["fixture"])
+
+        def task():
+            process(job, saved, fixture=fixture, use_llm=use_llm, roles=roles, notes=notes)
+            if settings().web.delete_uploads_after_ingest:
+                shutil.rmtree(up, ignore_errors=True)
+
+        job.set_status("queued", "upload", "Uploaded, waiting to process")
+        worker.submit(job, "process", task, queued_message="Uploaded, waiting to process")
+        return {"id": job.id}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_state(job_id: str):
+        return state(get_job(job_id))
+
+    @app.post("/api/jobs/{job_id}/words")
+    def post_words(job_id: str, body: WordsBody):
+        job = get_job(job_id)
+        try:
+            edits.edit_words(job, cut=body.cut, restore=body.restore, display=body.display,
+                             label=body.label or "Edit words")
+        except edits.EditError as e:
+            raise HTTPException(400, str(e))
+        queue_render(job)
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/clips/{clip_id}")
+    def post_frame(job_id: str, clip_id: str, body: FrameBody):
+        job = get_job(job_id)
+        try:
+            edits.set_frame(job, clip_id, body.frame)
+        except edits.EditError as e:
+            raise HTTPException(400, str(e))
+        queue_render(job)
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/hook")
+    def post_hook(job_id: str, body: TextBody):
+        job = get_job(job_id)
+        edits.set_hook(job, body.text)
+        queue_render(job)
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/ai")
+    def post_ai(job_id: str, body: PromptBody):
+        job = get_job(job_id)
+        try:
+            result = ai_edit(job, body.prompt)
+        except (edits.EditError, llm.LLMUnavailable) as e:
+            raise HTTPException(400, str(e))
+        if result["changed"]:
+            queue_render(job)
+        return {"result": result, "state": state(job)}
+
+    @app.post("/api/jobs/{job_id}/undo")
+    def post_undo(job_id: str):
+        job = get_job(job_id)
+        label = edits.undo(job)
+        if label is None:
+            raise HTTPException(400, "Nothing to undo")
+        queue_render(job)
+        return {"undone": label, "state": state(job)}
+
+    @app.post("/api/jobs/{job_id}/render")
+    def post_render(job_id: str, body: RenderBody):
+        if body.quality not in ("preview", "final"):
+            raise HTTPException(400, "quality must be preview or final")
+        job = get_job(job_id)
+        if not job.has("plan.json"):
+            raise HTTPException(400, "Job hasn't finished processing")
+        queue_render(job, body.quality)
+        return state(job)
+
+    @app.get("/api/jobs/{job_id}/download/{kind}")
+    def download(job_id: str, kind: str):
+        job = get_job(job_id)
+        files = {"final": ("out/final.mp4", "video/mp4"), "srt": ("captions.srt", "text/plain")}
+        if kind not in files:
+            raise HTTPException(404)
+        rel, mime = files[kind]
+        p = job.dir / rel
+        if not p.exists():
+            raise HTTPException(404, "Not rendered yet")
+        ext = ".mp4" if kind == "final" else ".srt"
+        return FileResponse(p, media_type=mime, filename=f"{job.id}{ext}")
+
+    @app.post("/api/jobs/{job_id}/cleanup")
+    def cleanup(job_id: str):
+        """'Uploaded' - delete all media, keep the small JSON files as history."""
+        job = get_job(job_id)
+        if job.status().get("state") in ("queued", "processing", "rendering"):
+            raise HTTPException(409, "Job is busy")
+        before = folder_mb(job.dir)
+        with job.lock:
+            for d in ("media", "out", "uploads", "fonts"):
+                shutil.rmtree(job.dir / d, ignore_errors=True)
+            for g in job.dir.glob("graph_*.txt"):
+                g.unlink(missing_ok=True)
+            job.set_status("archived", message="Media deleted after upload")
+        return {"freed_mb": round(before - folder_mb(job.dir), 1)}
+
+    @app.delete("/api/jobs/{job_id}")
+    def delete_job(job_id: str):
+        job = get_job(job_id)
+        if job.status().get("state") in ("processing", "rendering"):
+            raise HTTPException(409, "Job is busy")
+        shutil.rmtree(job.dir, ignore_errors=True)
+        return {"deleted": job_id}
+
+    return app
+
+
+def resolve_host(host: str) -> str:
+    if host != "auto":
+        return host
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)
+        ip = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
+        if ip:
+            return ip
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return "127.0.0.1"
+
+
+def serve(host: str | None = None, port: int | None = None) -> None:
+    import uvicorn
+
+    w = settings().web
+    h = resolve_host(host or w.host)
+    p = port or w.port
+    print(f"\n  AI Shorts Editor -> http://{h}:{p}\n")
+    uvicorn.run(create_app(), host=h, port=p, log_level="warning")

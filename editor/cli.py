@@ -80,6 +80,12 @@ def cmd_check(_a) -> int:
     return 0 if ok else 1
 
 
+def cmd_serve(a) -> int:
+    from editor.web.app import serve
+    serve(a.host, a.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     p = argparse.ArgumentParser(prog="editor", description="AI Shorts editor")
@@ -106,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("check", help="verify tools and keys")
     c.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("serve", help="start the review web app")
+    s.add_argument("--host", help='default from settings: "auto" = Tailscale IP')
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_serve)
 
     a = p.parse_args(argv)
     return a.fn(a)

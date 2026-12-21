@@ -1,0 +1,110 @@
+// Home page: pick/upload files, list jobs.
+let picked = []; // [{file, role, note}]
+
+const ROLES = [["auto", "Auto"], ["talk", "Talking"], ["broll", "B-roll (no speech)"], ["still", "Screenshot"]];
+
+function renderFiles() {
+  const ol = $("#files");
+  ol.innerHTML = picked.map((p, i) => `
+    <li data-i="${i}">
+      <span class="num">${i + 1}</span>
+      <span class="fname" title="${esc(p.file.name)}">${esc(p.file.name)}<small>${fmtSize(p.file.size)}</small></span>
+      <select class="role">${ROLES.map(([v, l]) => `<option value="${v}" ${p.role === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input class="note" placeholder="Note (optional)" value="${esc(p.note)}">
+      <span class="btns">
+        <button class="up" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button class="down" title="Move down" ${i === picked.length - 1 ? "disabled" : ""}>↓</button>
+        <button class="rm" title="Remove">✕</button>
+      </span>
+    </li>`).join("");
+  $("#go").disabled = picked.length === 0;
+}
+
+function addFiles(list) {
+  for (const f of list) {
+    const isImg = f.type.startsWith("image/");
+    picked.push({ file: f, role: isImg ? "still" : "auto", note: "" });
+  }
+  renderFiles();
+}
+
+$("#files").addEventListener("click", e => {
+  const li = e.target.closest("li"); if (!li) return;
+  const i = +li.dataset.i;
+  if (e.target.classList.contains("up") && i > 0) [picked[i - 1], picked[i]] = [picked[i], picked[i - 1]];
+  else if (e.target.classList.contains("down") && i < picked.length - 1) [picked[i + 1], picked[i]] = [picked[i], picked[i + 1]];
+  else if (e.target.classList.contains("rm")) picked.splice(i, 1);
+  else return;
+  renderFiles();
+});
+$("#files").addEventListener("change", e => {
+  const li = e.target.closest("li"); if (!li) return;
+  if (e.target.classList.contains("role")) picked[+li.dataset.i].role = e.target.value;
+});
+$("#files").addEventListener("input", e => {
+  const li = e.target.closest("li"); if (!li) return;
+  if (e.target.classList.contains("note")) picked[+li.dataset.i].note = e.target.value;
+});
+
+$("#pick").addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+
+$("#go").addEventListener("click", () => {
+  const fd = new FormData();
+  picked.forEach(p => fd.append("files", p.file, p.file.name));
+  fd.append("meta", JSON.stringify({
+    name: $("#name").value.trim(),
+    use_llm: $("#usellm").checked,
+    items: picked.map(p => ({ role: p.role === "auto" ? null : p.role, note: p.note.trim() })),
+  }));
+  const xhr = new XMLHttpRequest();
+  const prog = $("#prog"), bar = prog.querySelector("div"), label = prog.querySelector("span");
+  prog.hidden = false; $("#go").disabled = true;
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    const pct = Math.round(e.loaded / e.total * 100);
+    bar.style.width = pct + "%";
+    label.textContent = pct < 100 ? `Uploading ${pct}% (${fmtSize(e.loaded)} of ${fmtSize(e.total)})` : "Starting…";
+  };
+  xhr.onload = () => {
+    if (xhr.status === 200) {
+      location.href = "/job/" + JSON.parse(xhr.responseText).id;
+    } else {
+      let msg = xhr.statusText;
+      try { msg = JSON.parse(xhr.responseText).detail || msg; } catch { }
+      label.textContent = "Upload failed: " + msg; $("#go").disabled = false;
+    }
+  };
+  xhr.onerror = () => { label.textContent = "Upload failed (network)"; $("#go").disabled = false; };
+  xhr.open("POST", "/api/jobs");
+  xhr.send(fd);
+});
+
+async function loadJobs() {
+  let jobs = [];
+  try { jobs = await api("/api/jobs"); } catch (e) { $("#jobs").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  $("#jobs").innerHTML = jobs.length ? jobs.map(j => {
+    const st = j.status.state;
+    const sub = j.plan ? `${fmtTime(j.plan.duration)} · ${j.clips} file${j.clips === 1 ? "" : "s"}` : (j.status.message || "");
+    return `<a class="job" href="/job/${esc(j.id)}">
+      <span><div class="jname">${esc(j.id)}</div><div class="jsub">${esc(sub)}</div></span>
+      <span class="muted">${j.final ? "final ✓" : ""}</span>
+      <span class="muted">${j.mb} MB</span>
+      <span class="pill ${esc(st)}">${esc(st)}</span></a>`;
+  }).join("") : `<div class="empty">No videos yet. Drop your first take above.</div>`;
+  if (jobs.some(j => BUSY.has(j.status.state))) setTimeout(loadJobs, 3000);
+}
+
+(async () => {
+  const info = await showDisk();
+  if (info) {
+    const warn = [];
+    if (!info.transcriber_ready) warn.push("No transcription key yet: add DEEPGRAM_API_KEY (or GROQ_API_KEY) to config/.env on the Predator.");
+    if (!info.llm.length) warn.push("No LLM key: captions won't be cleaned and the AI edit box is off (add GROQ_API_KEY).");
+    if (warn.length) { $("#keys").hidden = false; $("#keys").innerHTML = warn.map(esc).join("<br>"); }
+  }
+  loadJobs();
+})();

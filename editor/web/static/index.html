@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shorts Editor</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <a href="/" class="brand">Shorts Editor</a>
+    <span class="grow"></span>
+    <span id="disk" class="muted"></span>
+  </header>
+
+  <main class="home">
+    <section class="card" id="new">
+      <h2>New Short</h2>
+      <div id="drop" class="drop">
+        Drop talking clips, screen recordings and screenshots here, or
+        <label class="link">browse<input type="file" id="pick" multiple accept="video/*,image/*" hidden></label>
+        <div class="hint">Talking clips are joined in the order listed. Role "auto" detects speech.</div>
+      </div>
+      <ol id="files" class="files"></ol>
+      <div class="row">
+        <input id="name" placeholder="Name (optional)">
+        <label class="check"><input type="checkbox" id="usellm" checked> Clean captions with AI</label>
+      </div>
+      <button id="go" class="primary" disabled>Upload &amp; edit</button>
+      <div id="prog" class="progress" hidden><div></div><span></span></div>
+      <div id="keys" class="warn" hidden></div>
+    </section>
+
+    <section>
+      <h2>Videos</h2>
+      <div id="jobs" class="jobs"></div>
+    </section>
+  </main>
+
+  <script src="/static/common.js"></script>
+  <script src="/static/index.js"></script>
+</body>
+</html>

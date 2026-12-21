@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edit Short</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <a href="/">← Videos</a>
+    <b id="title"></b>
+    <span id="pill" class="pill"></span>
+    <span class="grow"></span>
+    <span id="disk" class="muted"></span>
+    <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button id="rprev" title="Render a new 540p preview">Render preview</button>
+    <button id="rfinal" class="primary" title="Render full 1080×1920">Render final</button>
+    <a id="dl" class="button" hidden>⬇ Download</a>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="editor">
+    <aside class="left">
+      <div class="player">
+        <video id="video" controls playsinline preload="metadata"></video>
+        <div id="vstate" class="vstate"></div>
+      </div>
+      <div id="meta" class="meta"></div>
+
+      <section class="panel">
+        <h3>Hook text</h3>
+        <div class="row">
+          <input id="hook" placeholder="Shown at the top for the first 3 s">
+          <button id="hooksave">Set</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h3>Clips</h3>
+        <div id="clips"></div>
+      </section>
+
+      <section class="panel dangerzone">
+        <h3>After uploading</h3>
+        <button id="srt">⬇ Captions (.srt)</button>
+        <button id="cleanup" class="danger" title="Deletes videos, keeps the small edit files">Delete media</button>
+        <button id="del" class="danger">Delete job</button>
+      </section>
+    </aside>
+
+    <section class="right">
+      <section class="panel ai">
+        <h3>Ask AI to change something</h3>
+        <div class="row">
+          <textarea id="prompt" rows="2" placeholder='e.g. "remove the part about price", "RTX ki spelling sahi karo", "show the screen clip fully with blur"'></textarea>
+          <button id="send" class="primary">Apply</button>
+        </div>
+        <div id="log" class="log"></div>
+      </section>
+
+      <section class="panel">
+        <div class="tbar">
+          <h3>Transcript</h3>
+          <span class="muted">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
+        </div>
+        <div id="selbar" class="selbar">
+          <span id="selinfo">Select words to cut, restore or fix captions</span>
+          <button id="bcut" disabled>Cut (X)</button>
+          <button id="brestore" disabled>Restore (R)</button>
+          <button id="bedit" disabled>Edit caption (E)</button>
+        </div>
+        <div id="transcript" class="transcript"></div>
+        <div class="legend">
+          <span><i style="background:var(--orange)"></i>filler</span>
+          <span><i style="background:var(--purple)"></i>retake / false start</span>
+          <span><i style="background:var(--blue)"></i>cue word</span>
+          <span><i style="background:var(--green)"></i>AI</span>
+          <span><i style="background:var(--red)"></i>you</span>
+          <span><i style="background:var(--accent);height:6px;width:6px;border-radius:50%"></i>caption edited</span>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/static/common.js"></script>
+  <script src="/static/job.js"></script>
+</body>
+</html>

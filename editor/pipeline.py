@@ -9,6 +9,7 @@ from pathlib import Path
 
 from editor import captions as cap
 from editor import llm, music, polish
+from editor import plan as visual
 from editor.clean import clean, kept_ranges
 from editor.config import settings
 from editor.ingest import ingest
@@ -117,6 +118,16 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
         job.save("words.json", words)
 
         plan = plan_from_words(job, clips, words, keep_together)
+
+        job.set_status("processing", "plan", "Planning layouts, images and music")
+        plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm)
+        if plan.overlays:
+            job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
+            visual.resolve_assets(job, clips, plan)
+        job.save("plan.json", plan)
+        if plan.music and plan.music.track:
+            music.mark_used(plan.music.track)
+
         job.set_status("processing", "render", f"Rendering {quality}")
         out = render_job(job, quality)
 
@@ -125,6 +136,10 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
             "output": str(out),
             "transcriber": transcript.provider,
             "llm": llm_used or "none",
+            "planner": planner,
+            "segments": len(plan.segments),
+            "overlays": len(plan.overlays),
+            "music": plan.music.track if plan.music else None,
             "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
             "seconds_out": round(total(plan.ranges), 2),
             "cuts": dict(Counter(w.reason for w in words if w.cut)),

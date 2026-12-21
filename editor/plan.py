@@ -1,0 +1,222 @@
+"""LLM pass #2: the visual edit plan (layouts, image overlays, zooms, music mood, hook).
+
+The LLM only picks word ids, layout names, clip ids and search queries. Everything is
+validated here; a deterministic fallback produces a sensible plan with no LLM at all.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from editor import assets, llm
+from editor import music as music_mod
+from editor.config import settings
+from editor.job import Job
+from editor.models import LAYOUTS, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.timeline import place_words, total
+
+log = logging.getLogger(__name__)
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "segments": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "from_word": {"type": "integer"}, "to_word": {"type": "integer"},
+                "layout": {"type": "string", "enum": list(LAYOUTS)},
+                "media": {"type": "string"}, "zoom": {"type": "number"},
+            },
+            "required": ["from_word", "to_word", "layout", "media", "zoom"],
+            "additionalProperties": False}},
+        "overlays": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "at_word": {"type": "integer"}, "until_word": {"type": "integer"},
+                "kind": {"type": "string", "enum": ["logo", "photo", "image"]},
+                "query": {"type": "string"}, "media": {"type": "string"},
+                "position": {"type": "string", "enum": ["top", "center"]},
+            },
+            "required": ["at_word", "until_word", "kind", "query", "media", "position"],
+            "additionalProperties": False}},
+        "music": {"type": "object",
+                  "properties": {"mood": {"type": "string"},
+                                 "energy": {"type": "string", "enum": ["low", "medium", "high"]}},
+                  "required": ["mood", "energy"], "additionalProperties": False},
+        "hook": {"type": "string"},
+    },
+    "required": ["segments", "overlays", "music", "hook"],
+    "additionalProperties": False,
+}
+
+SYSTEM = """You plan the visuals for a short vertical video (YouTube Shorts / Reels) about tech news or gaming, spoken in Hinglish. The cuts and captions are already done; you decide what is shown on screen.
+
+Input: the kept transcript as lines "id<TAB>t=<seconds><TAB>word", the user's own media (screenshots, screen recordings) and the available music moods.
+
+Return:
+- segments: layout changes over word ranges (inclusive ids). Layouts:
+  * cutaway: the user's media fills the screen while they keep talking (voice continues). Use for screenshots and screen recordings when the speaker refers to them.
+  * split: media on top, speaker below. Good for longer explanations of what's on screen.
+  * bubble: media full screen with the speaker in a small circle. Good for demos/gameplay.
+  * face: speaker only, used ONLY to add a punch-in zoom (zoom 1.08-1.2) on an emphatic line.
+  media = a clip id from the media list ("" for face). zoom = 1.0 unless it's a punch-in.
+  Every user media item should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Punch-ins at most one per ~10 s.
+- overlays: small image cards that pop up while a thing is mentioned (1.5-4 s):
+  * logo: brand/company/console/game logo when the brand is named. query = the brand name only, e.g. "PlayStation", "NVIDIA", "Xbox".
+  * photo: a product, device or news visual. query = a specific web image search, e.g. "PS6 console leaked render 2026", "RTX 5090 graphics card".
+  * image: show one of the user's screenshots as a card instead of a cutaway; media = its clip id, query = "".
+  media = "" for logo/photo. position: "top" normally, "center" during a cutaway-free stretch with nothing at the top.
+  At most one overlay every ~5 s, none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble.
+- music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
+- hook: a punchy 3-7 word on-screen title for the first seconds, same language style as the speaker (Hinglish ok, no emojis, no clickbait lies).
+
+Prefer fewer, well-timed visuals over many. Use only ids that appear in the transcript."""
+
+
+def _context(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
+    placed = place_words(words, plan.ranges)
+    tlines = "\n".join(f"{p.word.id}\tt={p.start:.1f}\t{p.word.shown}" for p in placed)
+    media = [c for c in clips if c.role != Role.talk]
+    mlines = "\n".join(
+        f"{c.id}: {'screenshot' if c.role == Role.still else 'screen recording'} "
+        f"{'landscape' if c.landscape else 'portrait'}"
+        + (f" {c.duration:.0f}s" if c.role == Role.broll else "")
+        + f" file={Path(c.src).name}" + (f" note={c.note}" if c.note else "")
+        for c in media) or "(none)"
+    moods = ", ".join(music_mod.moods()) or "(no music library)"
+    return (f"Video length: {total(plan.ranges):.1f}s\n\nUser media:\n{mlines}\n\n"
+            f"Music moods: {moods}\n\nTranscript:\n{tlines}")
+
+
+def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
+    """Turn raw LLM output into safe segments/overlays on the plan (in place) and return it."""
+    kept = {w.id for w in words if not w.cut}
+    by_id = {c.id: c for c in clips}
+    length = total(plan.ranges)
+    placed = {p.word.id: p for p in place_words(words, plan.ranges)}
+
+    def ok_range(a, b) -> bool:
+        return isinstance(a, int) and isinstance(b, int) and a <= b and a in kept and b in kept
+
+    segs: list[Segment] = []
+    taken: list[tuple[int, int]] = []
+    for i, s in enumerate(data.get("segments", [])):
+        a, b, lay = s.get("from_word"), s.get("to_word"), s.get("layout")
+        if not ok_range(a, b) or lay not in LAYOUTS or any(not (b < x or a > y) for x, y in taken):
+            continue
+        media = s.get("media") or None
+        if lay != "face":
+            c = by_id.get(media or "")
+            if c is None or c.role == Role.talk:
+                continue
+        zoom = float(s.get("zoom") or 1.0)
+        zoom = 1.0 if lay != "face" and zoom < 1.05 else max(1.0, min(1.3, zoom))
+        if lay == "face" and zoom == 1.0:
+            continue  # a face segment without zoom does nothing
+        segs.append(Segment(id=f"s{i + 1}", from_word=a, to_word=b, layout=lay,
+                            media=media if lay != "face" else None, zoom=zoom))
+        taken.append((a, b))
+
+    max_n = max(1, int(length * settings().assets.max_per_second))
+    ovs: list[Overlay] = []
+    last_end = -1.0
+    for i, o in enumerate(sorted(data.get("overlays", []), key=lambda o: o.get("at_word", 0))):
+        a, b, kind = o.get("at_word"), o.get("until_word"), o.get("kind")
+        if not ok_range(a, b) or kind not in ("logo", "photo", "image") or len(ovs) >= max_n:
+            continue
+        start = placed[a].start if a in placed else 0
+        if start < 1.0 or start < last_end + 1.0:
+            continue
+        # Don't stack a card on top of a full-screen layout.
+        if any(not (b < s.from_word or a > s.to_word) for s in segs if s.layout != "face"):
+            continue
+        query, media = (o.get("query") or "").strip(), (o.get("media") or "").strip()
+        if kind == "image":
+            c = by_id.get(media)
+            if c is None or c.role != Role.still:
+                continue
+        elif not query:
+            continue
+        ovs.append(Overlay(id=f"o{i + 1}", at_word=a, until_word=b, kind=kind, query=query[:100],
+                           position=o.get("position") if o.get("position") in ("top", "center") else "top"))
+        ovs[-1].candidates = [media] if kind == "image" else []  # resolved to an asset id later
+        last_end = placed[b].end if b in placed else start
+    plan.segments, plan.overlays = segs, ovs
+
+    hook = (data.get("hook") or "").strip()
+    plan.hook_text = hook[:60] or plan.hook_text
+    m = data.get("music") or {}
+    plan.music = Music(mood=str(m.get("mood") or ""), energy=m.get("energy") or "medium", track=None)
+    return plan
+
+
+def fallback(clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
+    """No LLM: show each user media item once as a ~3 s cutaway, spread across the video."""
+    media = [c for c in clips if c.role != Role.talk]
+    placed = place_words(words, plan.ranges)
+    if media and placed:
+        length = total(plan.ranges)
+        segs = []
+        for k, c in enumerate(media):
+            target = length * (k + 1) / (len(media) + 1)
+            idx = min(range(len(placed)), key=lambda i: abs(placed[i].start - target))
+            end = idx
+            while end + 1 < len(placed) and placed[end + 1].end - placed[idx].start < 3.0:
+                end += 1
+            a, b = placed[idx].word.id, placed[end].word.id
+            if segs and a <= segs[-1].to_word:
+                continue
+            segs.append(Segment(id=f"s{k + 1}", from_word=a, to_word=b, layout="cutaway", media=c.id))
+        plan.segments = segs
+    plan.music = Music(mood="", energy="medium")
+    return plan
+
+
+def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
+              use_llm: bool = True) -> tuple[EditPlan, str]:
+    """Fill segments/overlays/music/hook. Returns (plan, provider or 'rules')."""
+    provider = "rules"
+    if use_llm and llm.available():
+        try:
+            data, provider = llm.complete_json(SYSTEM, _context(clips, words, plan), SCHEMA, "visual_plan")
+            validate(data, clips, words, plan)
+        except llm.LLMUnavailable as e:
+            log.warning("Visual plan via LLM failed, using rules: %s", e)
+            fallback(clips, words, plan)
+            provider = "rules"
+    else:
+        fallback(clips, words, plan)
+    choose_music(plan)
+    return plan, provider
+
+
+def choose_music(plan: EditPlan, exclude: str | None = None) -> None:
+    want = plan.music or Music()
+    picked = music_mod.pick(want.mood, want.energy, total(plan.ranges), exclude=exclude)
+    if picked:
+        picked.volume_db = want.volume_db
+        plan.music = picked
+    elif plan.music:
+        plan.music.track = None
+
+
+def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan) -> None:
+    """Download candidates for every overlay that has none yet (network)."""
+    by_id = {c.id: c for c in clips}
+    for ov in plan.overlays:
+        if ov.asset:
+            continue
+        if ov.kind == "image":
+            c = by_id.get(ov.candidates[0] if ov.candidates else "")
+            if c is not None:
+                a = assets.from_clip(job, ov, c)
+                ov.candidates, ov.asset = [a.id], a.id
+            continue
+        try:
+            new = assets.fetch(job, ov)
+        except Exception as e:  # noqa: BLE001 - a failed image search must never fail the job
+            log.warning("Asset search failed for %r: %s", ov.query, e)
+            new = []
+        ov.candidates = [a.id for a in new]
+        ov.asset = new[0].id if new else None

@@ -1,0 +1,249 @@
+"""Find, download and validate overlay images.
+
+Sources, tried in order per kind:
+  logo  -> Simple Icons (CC0 brand SVGs, no key) -> Exa
+  photo -> Exa (news/product pages, image links) -> Pexels (stock)
+  image -> the user's own screenshot (no network)
+
+Every candidate is downloaded with limits, opened with Pillow, size-checked and de-duplicated
+by perceptual hash, so the UI only ever offers images that will actually render.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+from PIL import Image
+
+from editor.config import secret, settings
+from editor.job import Job
+from editor.models import Asset, Clip, Overlay
+
+log = logging.getLogger(__name__)
+
+UA = "ai-editor/0.1 (personal short-video tool)"
+MAX_BYTES = 12 * 1024 * 1024
+
+
+@dataclass
+class Candidate:
+    url: str
+    source: str
+    kind: str = "photo"
+    title: str = ""
+    credit: str = ""
+
+
+def client() -> httpx.Client:
+    """One place to build the HTTP client (tests swap in a mock transport)."""
+    return httpx.Client(headers={"User-Agent": UA}, timeout=15, follow_redirects=True)
+
+
+# ---- searching ---------------------------------------------------------------------------
+def simpleicons_slugs(query: str) -> list[str]:
+    def slug(s: str) -> str:
+        s = s.lower().replace("+", "plus").replace(".", "dot").replace("&", "and")
+        return re.sub(r"[^a-z0-9]", "", s)
+    words = query.split()
+    opts = [slug(query), slug(words[0]) if words else "", slug(" ".join(words[:2]))]
+    return [s for s in dict.fromkeys(opts) if s]
+
+
+def search_simpleicons(query: str) -> list[Candidate]:
+    return [Candidate(url=f"https://cdn.simpleicons.org/{s}", source="simpleicons", kind="logo",
+                      title=query, credit="Simple Icons (CC0)") for s in simpleicons_slugs(query)]
+
+
+def search_exa(query: str, http: httpx.Client) -> list[Candidate]:
+    key = secret("EXA_API_KEY")
+    if not key:
+        return []
+    a = settings().assets
+    body = {"query": query, "numResults": a.exa_results, "type": a.exa_type,
+            "contents": {"extras": {"imageLinks": 3}}}
+    r = http.post("https://api.exa.ai/search", json=body, headers={"x-api-key": key})
+    if r.status_code != 200:
+        log.warning("Exa search failed %s: %s", r.status_code, r.text[:200])
+        return []
+    out = []
+    for res in r.json().get("results", []):
+        title, site = res.get("title") or "", res.get("url") or ""
+        links = ([res["image"]] if res.get("image") else []) + list((res.get("extras") or {}).get("imageLinks") or [])
+        for link in links:
+            if isinstance(link, dict):
+                link = link.get("url", "")
+            if link and not re.search(r"\.(svg|ico|gif)(\?|$)", link, re.I):
+                out.append(Candidate(url=link, source="exa", title=title, credit=site))
+    return out
+
+
+def search_pexels(query: str, http: httpx.Client) -> list[Candidate]:
+    key = secret("PEXELS_API_KEY")
+    if not key:
+        return []
+    r = http.get("https://api.pexels.com/v1/search", headers={"Authorization": key},
+                 params={"query": query, "per_page": settings().assets.pexels_results,
+                         "orientation": "landscape"})
+    if r.status_code != 200:
+        log.warning("Pexels search failed %s", r.status_code)
+        return []
+    return [Candidate(url=p["src"]["large"], source="pexels", title=p.get("alt") or query,
+                      credit=f"Photo by {p.get('photographer', '')} on Pexels")
+            for p in r.json().get("photos", [])]
+
+
+def search(kind: str, query: str, http: httpx.Client) -> list[Candidate]:
+    if kind == "logo":
+        return search_simpleicons(query) + search_exa(f"{query} logo", http)
+    return search_exa(query, http) + search_pexels(query, http)
+
+
+# ---- downloading -------------------------------------------------------------------------
+def ahash(img: Image.Image) -> int:
+    small = img.convert("L").resize((8, 8), Image.BILINEAR)
+    px = list(small.tobytes())
+    avg = sum(px) / len(px)
+    return sum(1 << i for i, v in enumerate(px) if v > avg)
+
+
+def _hamming(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+def download(c: Candidate, http: httpx.Client) -> Image.Image | None:
+    try:
+        r = http.get(c.url)
+    except httpx.HTTPError as e:
+        log.info("download failed %s: %s", c.url, e)
+        return None
+    if r.status_code != 200 or len(r.content) > MAX_BYTES or not r.content:
+        return None
+    ctype = r.headers.get("content-type", "")
+    data = r.content
+    if "svg" in ctype or data.lstrip()[:5] in (b"<svg ", b"<?xml"):
+        try:
+            import resvg_py
+            data = resvg_py.svg_to_bytes(svg_string=data.decode("utf-8"), width=512)
+        except Exception as e:  # noqa: BLE001 - any bad SVG is just a rejected candidate
+            log.info("svg render failed %s: %s", c.url, e)
+            return None
+    elif not ctype.startswith("image/") and ctype:
+        return None
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except Exception:  # noqa: BLE001
+        return None
+    w, h = img.size
+    if c.kind != "logo" and min(w, h) < settings().assets.min_side:
+        return None
+    if max(w, h) / max(1, min(w, h)) > 3.2:
+        return None  # banners, sprites
+    return img
+
+
+def _save(img: Image.Image, dest_base: Path) -> Path:
+    has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+    if has_alpha:
+        p = dest_base.with_suffix(".png")
+        img.convert("RGBA").save(p, "PNG")
+    else:
+        p = dest_base.with_suffix(".jpg")
+        img.convert("RGB").save(p, "JPEG", quality=90)
+    return p
+
+
+# ---- job asset store ---------------------------------------------------------------------
+def load(job: Job) -> list[Asset]:
+    return job.load("assets.json", list[Asset]) if job.has("assets.json") else []
+
+
+def save(job: Job, items: list[Asset]) -> None:
+    job.save("assets.json", items)
+
+
+def _next_id(items: list[Asset]) -> str:
+    n = max((int(a.id[1:]) for a in items if a.id[1:].isdigit()), default=0) + 1
+    return f"a{n}"
+
+
+def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = None) -> list[Asset]:
+    """Search + download up to `keep` new candidates for an overlay. Returns the new assets."""
+    keep = keep or settings().assets.per_overlay
+    query = (query or ov.query).strip()
+    if not query:
+        return []
+    items = load(job)
+    hashes = []
+    for a in items:
+        if a.overlay == ov.id and (job.dir / a.path).exists():
+            try:
+                hashes.append(ahash(Image.open(job.dir / a.path)))
+            except OSError:
+                pass
+    (job.dir / "assets").mkdir(exist_ok=True)
+    new: list[Asset] = []
+    with client() as http:
+        for c in search(ov.kind if ov.kind in ("logo", "photo") else "photo", query, http):
+            if len(new) >= keep:
+                break
+            img = download(c, http)
+            if img is None:
+                continue
+            hsh = ahash(img)
+            if any(_hamming(hsh, h) <= 5 for h in hashes):
+                continue
+            hashes.append(hsh)
+            aid = _next_id(items + new)
+            path = _save(img, job.dir / "assets" / aid)
+            new.append(Asset(id=aid, overlay=ov.id, source=c.source, url=c.url,
+                             path=path.relative_to(job.dir).as_posix(), width=img.width,
+                             height=img.height, kind=c.kind, title=c.title[:120], credit=c.credit[:160]))
+    save(job, items + new)
+    return new
+
+
+def from_clip(job: Job, ov: Overlay, clip: Clip) -> Asset:
+    """Use one of the user's screenshots as an overlay card."""
+    items = load(job)
+    for a in items:
+        if a.overlay == ov.id and a.source == "user" and a.url == clip.id:
+            return a
+    img = Image.open(job.dir / clip.media)
+    a = Asset(id=_next_id(items), overlay=ov.id, source="user", url=clip.id, path=clip.media,
+              width=img.width, height=img.height, kind="image", title=Path(clip.src).name)
+    save(job, items + [a])
+    return a
+
+
+def add_upload(job: Job, ov: Overlay, data: bytes, filename: str) -> Asset:
+    img = Image.open(io.BytesIO(data))
+    img.load()
+    items = load(job)
+    aid = _next_id(items)
+    (job.dir / "assets").mkdir(exist_ok=True)
+    path = _save(img, job.dir / "assets" / aid)
+    a = Asset(id=aid, overlay=ov.id, source="upload", path=path.relative_to(job.dir).as_posix(),
+              width=img.width, height=img.height, kind="logo" if path.suffix == ".png" else "photo",
+              title=filename[:120])
+    save(job, items + [a])
+    return a
+
+
+def purge_unused(job: Job, overlays: list[Overlay]) -> None:
+    """Drop asset files no overlay references any more (after removing overlays)."""
+    live = {c for ov in overlays for c in ov.candidates} | {ov.asset for ov in overlays if ov.asset}
+    keep = []
+    for a in load(job):
+        if a.id in live:
+            keep.append(a)
+        elif a.source != "user":
+            (job.dir / a.path).unlink(missing_ok=True)
+    save(job, keep)
+    shutil.rmtree(job.dir / "cards", ignore_errors=True)

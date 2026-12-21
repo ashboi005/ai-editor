@@ -95,6 +95,34 @@ def cmd_music(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    from editor.export import export_bundle
+    from editor.job import Job
+    print(export_bundle(Job.open(a.job)))
+    return 0
+
+
+def cmd_install_service(a) -> int:
+    """Writes start-editor.vbs (runs the server with no console window) and prints the Task
+    Scheduler command. Nothing is registered automatically - you run that command yourself."""
+    import shutil as sh
+
+    from editor import ROOT
+    uv = sh.which("uv") or "uv"
+    log_file = ROOT / "editor-server.log"
+    vbs = ROOT / "start-editor.vbs"
+    cmd = f'cmd /c cd /d ""{ROOT}"" && ""{uv}"" run python -m editor serve >> ""{log_file}"" 2>&1'
+    vbs.write_text('Set sh = CreateObject("WScript.Shell")\r\n'
+                   f'sh.Run "{cmd}", 0, False\r\n', encoding="utf-8")
+    print(f"Wrote {vbs}")
+    print("\nTo start the editor automatically when you log in, run this once in PowerShell:\n")
+    print(f'  schtasks /Create /TN "AI Shorts Editor" /TR "wscript.exe \\"{vbs}\\"" /SC ONLOGON /RL LIMITED /F')
+    print("\nTo remove it again:\n")
+    print('  schtasks /Delete /TN "AI Shorts Editor" /F')
+    print(f"\nServer output goes to {log_file}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per image download is noise
@@ -126,6 +154,13 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("music", help="music library: 'scan' measures new tracks in music/")
     m.add_argument("action", choices=["scan", "list"])
     m.set_defaults(fn=cmd_music)
+
+    i = sub.add_parser("install-service", help="write a hidden launcher + print the autostart command")
+    i.set_defaults(fn=cmd_install_service)
+
+    e = sub.add_parser("export", help="build the DaVinci/Premiere export zip for a job")
+    e.add_argument("job")
+    e.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("serve", help="start the review web app")
     s.add_argument("--host", help='default from settings: "auto" = Tailscale IP')

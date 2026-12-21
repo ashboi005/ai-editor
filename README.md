@@ -1,75 +1,99 @@
 # ai-editor
 
-Auto-edits Hinglish tech/gaming Shorts: cuts fillers, retakes and silences, burns in active-word captions, renders 1080×1920 with NVENC. See [PLAN.md](PLAN.md) for the full design and milestones.
+Auto-edits Hinglish tech/gaming Shorts:
+- cuts fillers, retakes and silences
+- burns in active-word captions
+- mixes layouts: full-screen screenshots, split screen, face bubble, punch-in zoom
+- pops up logo and photo cards and adds ducked background music
+- has a stronger AI (Antigravity CLI or Gemini) review the result
+- renders 1080×1920 with NVENC
 
-**Status:** M1 (CLI) and M2 (review web app) are built and tested on synthetic clips. Real transcription and the AI edit box need API keys.
+See [PLAN.md](PLAN.md) for the design.
+
+**Status:** M1–M6 are built. There are 51 tests (synthetic clips plus mocked APIs), and the full pipeline has run end to end with real keys on a Windows-TTS test voice. It still needs a run on a real recording of yours.
 
 ## Setup
 
-```bash
+```powershell
 uv sync
 copy .env.example .env   # then paste your keys (see comments inside)
 uv run python -m editor check
 ```
 
+Optional, and recommended for the AI review: install the Antigravity CLI and sign in once with `agy`. The review then runs on your Google sign-in (Gemini Helium) instead of the API key. `agy usage` shows your quota.
+
 ## Web app (review from your Mac)
 
-On the Predator:
-
-```bash
+```powershell
 uv run python -m editor serve
 ```
 
-It prints the address. By default it binds to the Predator's **Tailscale IP**, so only your Tailscale devices can reach it. On the Mac, open `http://<that-ip>:8000`. Windows may ask once to allow Python through the firewall: allow it for private networks.
+By default it binds to the Predator's **Tailscale IP** (it waits up to a minute for Tailscale), so only your Tailscale devices can reach it. Open `http://<that-ip>:8000` on the Mac. Allow Python through the Windows firewall for private networks if asked.
 
-What you can do there:
+**Home page:**
+- Upload any number of files in order: talking clips, screen recordings, screenshots.
+- The music library: add tracks and set mood and energy.
+- Your jobs.
 
-- **Upload** any number of files and set their order. Roles are auto-detected and can be overridden; notes are optional.
+**Processing** runs ingest → transcribe → clean → caption polish → plan (layouts, image cards, zooms, music, hook) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
+
+**Editor:**
+
 - **Transcript:**
-  - click a word to jump the preview there;
-  - drag or Shift+click to select;
-  - **X** cuts, **R** restores, **E** edits the caption text, **Ctrl+Z** undoes.
-- **Ask AI** in plain English or Hinglish ("price wala part hata do"). The request becomes validated edit operations, and the whole request is one undo step.
-- **Per clip:** choose Fill (crop) or Fit + blur (good for screen recordings).
-- **Hook text** shown at the top for the first 3 s.
-- **Render final** builds the 1080×1920 version. **Download** gets the MP4, and there's an `.srt` download too.
-- **Delete media** after you've uploaded the Short. It frees the disk space and keeps the small edit files.
+  - click = jump; drag or Shift+click = select
+  - **X** cut, **R** restore, **E** edit caption, **Ctrl+Z** undo
+- **With words selected:**
+  - show a screenshot or recording full-screen, split, or with a face bubble
+  - zoom in
+  - add a logo, a web photo, one of your screenshots, or an image from your computer
+- **Your own images:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
+- **Image cards:** switch between the found options, search again, upload, top/middle, remove.
+- **Layouts:** change the type and media in place.
+- **Music:** on/off, track, mood, next track, level.
+- **AI review:** score, notes, one-click fixes, "Review edit" to run again.
+- **Ask AI:**
+  - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
+  - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam"
+- **Render final** gives the 1080×1920 MP4.
+- **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked.
+- **Delete media** after uploading. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
 
-Every edit re-renders a 540p preview in the background (about 3–5 s). Rapid edits are merged into one render.
+**Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts.
 
-To use it from your LAN as well: `serve --host 0.0.0.0`.
+## Start automatically on login (optional)
+
+```powershell
+uv run python -m editor install-service
+```
+
+This only writes `start-editor.vbs`, a hidden launcher, and prints the `schtasks` command to register it. Run that command yourself if you want autostart.
 
 ## CLI
 
-```bash
-# Files are joined in the order given. Retakes are detected across clip boundaries too.
-uv run python -m editor run take1.mp4 take2.mp4 screenshot.png            # 540x960 preview
-uv run python -m editor run take1.mp4 --final                              # full 1080x1920
-uv run python -m editor run take1.mp4 screen.mp4 --role screen.mp4=broll   # override a role
+```powershell
+uv run python -m editor run take1.mp4 take2.mp4 screenshot.png     # preview
+uv run python -m editor run take1.mp4 --final                       # 1080x1920
+uv run python -m editor run take1.mp4 screen.mp4 --role screen.mp4=broll
+uv run python -m editor render <job> [--final]
+uv run python -m editor export <job>
+uv run python -m editor music scan        # measure tracks in music/
 ```
-
-Output lands in `jobs/<timestamp>/out/`. To tweak an edit by hand:
-
-1. Edit `jobs/<id>/words.json`: set `"cut": true/false` on words, or change `"display"` to fix caption text.
-2. `uv run python -m editor replan <id>` rebuilds the cuts and caption groups.
-3. `uv run python -m editor render <id> [--final]` renders again (takes seconds, no API calls).
-
-The web UI (M2) will do this from a browser.
 
 ## Tests
 
-```bash
+```powershell
 uv run pytest -q
 ```
 
-Test without keys using a fixture transcript:
-
-```bash
-uv run python -m editor run samples/talk1_portrait.mp4 samples/talk2_landscape.mp4 --fixture tests/fixtures/sample_words.json --no-llm
-```
+Without keys: `uv run python -m editor run samples/talk1_portrait.mp4 --fixture tests/fixtures/sample_words.json --no-llm`
 
 ## Tuning
 
-Every threshold lives in `config/settings.toml`: gap tightening, retake similarity, caption font, size, colours, position, and encoder quality.
+Every threshold lives in `config/settings.toml`:
+- cleanup: gap tightening, retake similarity
+- captions: font, size, colours
+- image search: per-overlay count, minimum size
+- AI review: backends, models, which fixes auto-apply
+- other: sync score, purge age, encoder quality
 
-Add your recurring terms to `config/glossary.txt` and always-cut fillers to `config/fillers.txt`.
+Add recurring terms to `config/glossary.txt`.

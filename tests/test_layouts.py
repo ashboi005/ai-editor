@@ -154,3 +154,46 @@ def test_review_extracts_json_from_cli_wrappers():
     inner = '{"summary": "s", "score": 7, "issues": []}'
     assert _extract_json(json.dumps({"response": "Here you go:\n```json\n" + inner + "\n```"}))["score"] == 7
     assert _extract_json("noise " + inner + " trailing")["summary"] == "s"
+
+
+def test_export_bundle_for_davinci(job_with_media, media):
+    import xml.etree.ElementTree as ET
+    import zipfile
+    from editor.export import export_bundle
+    job = job_with_media
+    (job.dir / "assets").mkdir(exist_ok=True)
+    shutil.copy(media["logo"], job.dir / "assets" / "a1.png")
+    job.save("assets.json", [Asset(id="a1", overlay="o1", source="upload", path="assets/a1.png",
+                                   width=400, height=400, kind="logo")])
+    plan = job.load("plan.json", EditPlan)
+    plan.overlays = [Overlay(id="o1", at_word=18, until_word=19, kind="logo", asset="a1", candidates=["a1"])]
+    job.save("plan.json", plan)
+    render_job(job, "preview")
+    z = export_bundle(job)
+    names = zipfile.ZipFile(z).namelist()
+    assert {"timeline.xml", "captions.srt", "README.txt", "reference.mp4", "media/card_o1.png"} <= set(names)
+    assert any(n.startswith("media/c1") for n in names)
+    root = ET.fromstring(zipfile.ZipFile(z).read("timeline.xml"))
+    tracks = root.findall("./sequence/media/video/track")
+    assert len(tracks) == 3                       # talk, b-roll, cards
+    v1 = tracks[0].findall("clipitem")
+    assert len(v1) >= len(plan.ranges)
+    frames = int(root.find("./sequence/duration").text)
+    assert int(v1[-1].find("end").text) == frames
+    assert not (job.dir / "out" / "export").exists()   # staging cleaned up
+
+
+def test_purge_old_jobs(job_with_media, monkeypatch):
+    import os
+    import time
+    from editor import purge
+    job = job_with_media
+    assert purge.purge_old(days=7) == []
+    old = time.time() - 8 * 86400
+    for f in job.dir.glob("*.json"):
+        os.utime(f, (old, old))
+    freed = purge.purge_old(days=7)
+    assert freed and freed[0][0] == job.id and freed[0][1] > 0
+    assert job.status()["state"] == "archived" and not (job.dir / "media").exists()
+    assert job.has("words.json")                     # history kept
+    assert purge.purge_old(days=0) == []

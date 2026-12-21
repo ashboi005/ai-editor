@@ -22,7 +22,7 @@
 | Volume | Fewer than 3 Shorts a week to start |
 | Privacy | Gemini free tier is OK (it trains on prompts, but the content is public anyway) |
 
-## 2. Why APIs only, and why no Antigravity at runtime
+## 2. Why APIs only, and where Antigravity fits
 
 - **Machine:** the Predator has 35 GB free on a 512 GB SSD, 16 GB RAM and a 6 GB RTX 4050.
   - A Qwen4-35B setup through Strata or Colibrì needs about 23–38 GB of weights plus SSD headroom for streaming experts. That doesn't fit without big cleanup, and it would be slow anyway.
@@ -31,6 +31,9 @@
   - This app writes that code once, as deterministic Python.
   - The LLM only makes decisions and returns them as JSON: what to cut, which image goes where, the music mood, the layout per segment.
   - Python and FFmpeg then carry those decisions out the same way every time.
+- **Update (Dec 22):** Antigravity is now used at runtime in one narrow role: the **AI review** pass.
+  - After the first preview, `agy -p` (headless, your Google sign-in, Gemini Helium) gets the whole edit plus preview frames and returns fixes as validated JSON operations. One call per video, about 30 s.
+  - It never writes code; the deterministic pipeline still does all the editing. Gemini API (vision) and Groq are the fallbacks.
 - **Expected disk use:** about 4–6 GB in total (Python env, FFmpeg, fonts, music library, asset cache).
   - Each video's working folder takes about 0.5–1 GB and is deleted after upload.
 
@@ -223,13 +226,22 @@ ai-editor/
 
 | # | Milestone | Done when |
 |---|---|---|
-| **M0** | Setup: repo, uv env, API keys, glossary, fonts; test Deepgram on a **real Hinglish sample of yours** | We've checked how Deepgram handles your Hinglish, including which script Hindi words come back in |
+| **M0** | Setup: repo, uv env, API keys, glossary, fonts; test Deepgram on a **real Hinglish sample of yours** | Keys done. Still to do: a real recording of yours (only a Windows TTS test voice has been tried so far) |
 | **M1** ✅ | **CLI MVP:** multi-clip ingest → transcribe → clean → captions → render (`face` layout, fill or fit-blur) | `python -m editor run clip.mp4` gives a captioned, cut Short in a few minutes |
 | **M2** ✅ | Review UI: transcript strike-through, caption edits, **AI edit box**, undo, preview and final render | You review, request changes in plain language, and render from your Mac browser over Tailscale |
-| **M3** | Plan + assets: LLM edit plan, Simple Icons / Exa / Pexels, `face+card` overlays, swap UI | Logos and photos appear automatically and can be swapped |
-| **M4** | Music: library analyzer, mood picker, ducking, loudness normalization | Background music added automatically |
-| **M5** | Layouts: `cutaway`, `split`, `bubble`, audio-sync alignment, per-segment layout switcher | Mixed-layout videos |
-| **M6** | Export + cleanup + Gemini QA + auto-start service | Timeline opens in Resolve/Premiere; disk stays clean |
+| **M3** ✅ | Plan + assets: LLM edit plan, Simple Icons / Exa / Pexels, `face+card` overlays, swap UI | Logos and photos appear automatically and can be swapped |
+| **M4** ✅ | Music: library analyzer, mood picker, ducking, loudness normalization | Background music added automatically |
+| **M5** ✅ | Layouts: `cutaway`, `split`, `bubble`, audio-sync alignment, per-segment layout switcher | Mixed-layout videos |
+| **M6** ✅ | Export + cleanup + AI review (Antigravity CLI / Gemini vision) + auto-start helper | Timeline opens in Resolve/Premiere; disk stays clean |
+
+## 7b. Found in the first live runs (Dec 22) and fixed
+
+- Deepgram `language=multi` plus keyterms sometimes returned only half (or none) of the transcript. The fix: retry without keyterms, then use Groq Whisper for that clip if coverage is still low.
+- The Groq Whisper request was malformed and would have crashed on first use. Fixed.
+- The caption LLM shifted fixes onto neighbouring words, and once changed "six" to "5". Both now have guards: wrong-word fixes are rejected, and numbers can't change.
+- The LLM cut real (misheard) words. It may now only cut fillers and flagged retakes.
+- A mid-sentence "sorry" now cuts just the restarted words.
+- Pexels has paused new API keys. Images come from Exa, and you can paste, drop or upload your own.
 
 ## 8. Risks and things to verify early
 
@@ -242,7 +254,7 @@ ai-editor/
 
 ## 9. What you need to do before M0
 
-- [ ] Create API keys: **Deepgram**, **Groq**, **Google AI Studio (Gemini)**, **Exa**, **Pexels**. All are free with no card. You'll paste them into `.env` in the project root yourself.
+- [x] Create API keys: **Deepgram**, **Groq**, **Google AI Studio (Gemini)**, **Exa** (Pexels key issuance is paused, so it's optional). All are free with no card. You'll paste them into `.env` in the project root yourself.
 - [ ] Record one realistic 60–90 s Hinglish test take, including a couple of deliberate retakes.
 - [ ] Write the first 30–50 glossary terms you say often (brands, games, channel name).
 - [ ] Download about 20 starter music tracks (moods: upbeat-tech, chill, hype-gaming, serious-news).

@@ -23,7 +23,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("EDITOR_ALLOW_FIXTURE", "1")
     monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path / "music"))
     monkeypatch.setattr(llm, "available", lambda: [])
-    with TestClient(create_app(Worker(sync=True))) as c:
+    with TestClient(create_app(Worker(sync=True), purge_enabled=False)) as c:
         yield c
 
 

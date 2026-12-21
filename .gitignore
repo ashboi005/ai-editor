@@ -11,3 +11,5 @@ samples/
 .env
 music/*
 !music/README.md
+start-editor.vbs
+editor-server.log

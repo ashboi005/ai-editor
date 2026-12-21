@@ -99,6 +99,9 @@ function render() {
   renderOverlays();
   renderMusic();
   renderReview();
+  $("#bexport").disabled = !ready || BUSY.has(st);
+  $("#dlexport").hidden = !S.export;
+  if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
   renderTranscript();
   showDisk();
 }
@@ -540,6 +543,7 @@ document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltx
 document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
 
 $("#breview").onclick = () => mutate("/review");
+$("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");
   if (a) mutate("/review/apply", { index: +a.dataset.rvapply });

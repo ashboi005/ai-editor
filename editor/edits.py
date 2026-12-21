@@ -385,6 +385,9 @@ def ui_state(job: Job) -> dict:
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
     if job.has("stats.json"):
         out["stats"] = job.load("stats.json", dict)
+    zp = job.dir / "out" / f"{job.id}_export.zip"
+    if zp.exists():
+        out["export"] = {"mb": round(zp.stat().st_size / 1e6, 1)}
     if job.has("review.json"):
         rv = job.load("review.json", dict)
         rv["frames"] = [f"/jobs/{job.id}/{f}" for f in rv.get("frames", [])]

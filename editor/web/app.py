@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import threading
 import re
 import shutil
 import subprocess
@@ -15,7 +17,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from editor import edits, llm
+from editor import edits, export, llm, purge
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor.config import secret, settings
@@ -122,7 +124,7 @@ def _reviewers() -> list[str]:
     return review.available()
 
 
-def create_app(worker: Worker | None = None) -> FastAPI:
+def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> FastAPI:
     worker = worker or Worker()
 
     @asynccontextmanager
@@ -134,7 +136,19 @@ def create_app(worker: Worker | None = None) -> FastAPI:
             if st in ("queued", "processing", "rendering"):
                 job.set_status("error" if not job.has("plan.json") else "ready",
                                message="Interrupted by a server restart")
+        stop = threading.Event()
+
+        def purger():
+            while not stop.is_set():
+                try:
+                    purge.purge_old()
+                except Exception:  # noqa: BLE001
+                    logging.getLogger(__name__).exception("auto-purge failed")
+                stop.wait(6 * 3600)
+        if purge_enabled:
+            threading.Thread(target=purger, name="purge", daemon=True).start()
         yield
+        stop.set()
 
     app = FastAPI(title="AI Shorts Editor", docs_url=None, redoc_url=None, lifespan=lifespan)
 
@@ -166,6 +180,7 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     @app.get("/api/info")
     def info():
         return {"free_gb": free_gb(), "low_disk_gb": settings().web.low_disk_gb,
+                "purge_after_days": settings().web.get("purge_after_days", 7),
                 "llm": llm.available(),
                 "reviewers": _reviewers(),
                 "transcriber_ready": bool(secret("DEEPGRAM_API_KEY") or secret("GROQ_API_KEY"))}
@@ -402,6 +417,11 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     @app.get("/api/jobs/{job_id}/download/{kind}")
     def download(job_id: str, kind: str):
         job = get_job(job_id)
+        if kind == "export":
+            p, mime = job.dir / "out" / f"{job.id}_export.zip", "application/zip"
+            if p.exists():
+                return FileResponse(p, media_type=mime, filename=p.name)
+            raise HTTPException(404, "Export not built yet")
         if kind == "final":
             p, mime = latest_output(job, "final"), "video/mp4"
         elif kind == "srt":
@@ -419,14 +439,21 @@ def create_app(worker: Worker | None = None) -> FastAPI:
         job = get_job(job_id)
         if job.status().get("state") in ("queued", "processing", "rendering"):
             raise HTTPException(409, "Job is busy")
-        before = folder_mb(job.dir)
-        with job.lock:
-            for d in ("media", "out", "uploads", "fonts", "assets", "cards"):
-                shutil.rmtree(job.dir / d, ignore_errors=True)
-            for g in job.dir.glob("graph_*.txt"):
-                g.unlink(missing_ok=True)
-            job.set_status("archived", message="Media deleted after upload")
-        return {"freed_mb": round(before - folder_mb(job.dir), 1)}
+        freed = purge.clear_media(job, "Media deleted after upload")
+        return {"freed_mb": round(freed / 1e6, 1)}
+
+    @app.post("/api/jobs/{job_id}/export")
+    def post_export(job_id: str):
+        job = get_job(job_id)
+        if not job.has("plan.json"):
+            raise HTTPException(400, "Job hasn't finished processing")
+
+        def task():
+            job.set_status("rendering", "export", "Building DaVinci/Premiere export")
+            export.export_bundle(job)
+            job.set_status("ready", message="Export ready")
+        worker.submit(job, "export", task, coalesce=True, queued_message="Export queued")
+        return state(job)
 
     @app.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str):
@@ -439,17 +466,30 @@ def create_app(worker: Worker | None = None) -> FastAPI:
     return app
 
 
-def resolve_host(host: str) -> str:
-    if host != "auto":
-        return host
+def tailscale_ip() -> str:
     try:
         out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)
-        ip = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
-        if ip:
-            return ip
-    except (OSError, subprocess.SubprocessError, IndexError):
-        pass
-    return "127.0.0.1"
+        lines = out.stdout.strip().splitlines() if out.returncode == 0 else []
+        return lines[0].strip() if lines else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def resolve_host(host: str, wait_s: float = 60) -> str:
+    """"auto" = this machine's Tailscale IP. At login Tailscale may still be connecting, so
+    wait for it a little before falling back to localhost-only."""
+    if host != "auto":
+        return host
+    import time
+    deadline = time.time() + wait_s
+    while True:
+        ip = tailscale_ip()
+        if ip or time.time() >= deadline:
+            break
+        time.sleep(5)
+    if not ip:
+        print("  Tailscale isn't connected - listening on 127.0.0.1 only (not reachable from the Mac).")
+    return ip or "127.0.0.1"
 
 
 def serve(host: str | None = None, port: int | None = None) -> None:

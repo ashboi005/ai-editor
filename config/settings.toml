@@ -113,6 +113,8 @@ port = 8000
 delete_uploads_after_ingest = true
 # Warn in the UI when free disk space drops below this (GB).
 low_disk_gb = 15
+# Delete media of jobs untouched for this many days (JSON history is kept). 0 = never.
+purge_after_days = 7
 
 [llm]
 # Providers are tried in order. All use OpenAI-compatible chat endpoints.

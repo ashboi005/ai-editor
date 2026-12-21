@@ -10,7 +10,9 @@ let kept = [];              // kept words sorted by output time (for the playhea
 let busy = false;           // a request is in flight
 
 const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], ["clean", "Removing fillers & retakes"],
-                ["polish", "Cleaning captions (AI)"], ["render", "Rendering preview"]];
+                ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
+                ["assets", "Finding images"], ["render", "Rendering preview"]];
+const LAYOUT_NAMES = { cutaway: "full-screen media", split: "split", bubble: "face bubble", face: "zoom" };
 
 document.title = `Edit · ${JOB}`;
 $("#title").textContent = JOB;
@@ -93,6 +95,9 @@ function render() {
   $("#srt").disabled = !ready;
 
   renderClips();
+  renderSegments();
+  renderOverlays();
+  renderMusic();
   renderTranscript();
   showDisk();
 }
@@ -108,10 +113,114 @@ function renderClips() {
     const roleName = { talk: "talking", broll: "b-roll", still: "screenshot" }[c.role] || c.role;
     return `<div class="clip">
       <span class="cname" title="${esc(c.name)}"><span class="badge">${esc(c.id)}</span>${esc(c.name)}</span>${frame}
-      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"} · ${fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}
-      ${c.role !== "talk" ? " · placement comes in a later update" : ""}</span>
+      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}</span>
     </div>`;
   }).join("");
+}
+
+// ---------------------------------------------------------------- layouts / images / music
+const clipName = id => (S.clips || []).find(c => c.id === id)?.name || id;
+function wordsText(a, b, max = 6) {
+  const ws = (S.words || []).filter(w => w.id >= a && w.id <= b && !w.cut).map(w => w.display ?? w.text);
+  return ws.length > max ? ws.slice(0, max).join(" ") + " …" : ws.join(" ");
+}
+function jumpTo(wordId) {
+  const w = (S.words || []).find(w => w.id >= wordId && !w.cut && w.t != null);
+  if (w && !previewStale()) { video.currentTime = w.t + 0.01; }
+}
+
+function renderSegments() {
+  const box = $("#segments");
+  if (!S.segments) { box.innerHTML = ""; return; }
+  box.innerHTML = S.segments.length ? S.segments.map(s => `
+    <div class="item">
+      <span class="badge l-${s.layout}">${esc(s.id)}</span>
+      <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
+      <span class="muted">${s.layout === "face" ? "zoom ×" + s.zoom.toFixed(2) : LAYOUT_NAMES[s.layout] + " · " + esc(clipName(s.media))}</span>
+      <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
+    </div>`).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
+}
+
+function renderOverlays() {
+  const box = $("#overlays");
+  if (!S.overlays) { box.innerHTML = ""; return; }
+  if (!S.overlays.length) { box.innerHTML = '<div class="muted">No image cards. Select words to add a logo or photo.</div>'; return; }
+  box.innerHTML = S.overlays.map(o => `
+    <div class="ov ${o.id === activeOv ? "active" : ""}" data-ov="${esc(o.id)}">
+      <div class="item">
+        <span class="badge">${esc(o.id)}</span>
+        <a href="#" data-jump="${o.at_word}" class="grow">“${esc(wordsText(o.at_word, o.until_word, 4))}”</a>
+        <select data-ovpos title="Where the card appears">
+          <option value="top" ${o.position === "top" ? "selected" : ""}>Top</option>
+          <option value="center" ${o.position === "center" ? "selected" : ""}>Middle</option>
+        </select>
+        <button class="x" data-delov title="Remove">✕</button>
+      </div>
+      <div class="thumbs">${o.candidates.map(a => `
+        <img src="${esc(a.url)}" data-asset="${esc(a.id)}" class="${a.id === o.asset ? "on" : ""}"
+             title="${esc((a.title || "") + (a.credit ? " — " + a.credit : "") + " (" + a.source + ")")}" loading="lazy">`).join("")
+        || '<span class="muted">No image found.</span>'}</div>
+      <div class="row">
+        <input data-ovq value="${esc(o.query)}" placeholder="Search again…">
+        <button data-ovsearch>Search</button>
+        <a class="button" data-ovfind href="${findUrl(o.query)}" target="_blank" rel="noopener noreferrer" title="Find it yourself, copy the image, click this card and press Ctrl+V">Find ↗</a>
+        <label class="button" title="Use your own image">Upload<input type="file" accept="image/*" data-ovup hidden></label>
+      </div>
+    </div>`).join("");
+}
+
+function renderMusic() {
+  const box = $("#music");
+  if (!S.plan) { box.innerHTML = ""; return; }
+  const m = S.music || { enabled: false, volume_db: -20 };
+  const lib = S.library || [];
+  if (!lib.length) {
+    box.innerHTML = '<div class="muted">Music library is empty. Put tracks in the <code>music</code> folder on the Predator and run <code>uv run python -m editor music scan</code>.</div>';
+    return;
+  }
+  const moods = [...new Set(lib.map(t => t.mood))].sort();
+  box.innerHTML = `
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="mon" ${m.enabled && m.track ? "checked" : ""}> On</label>
+      <select id="mtrack" class="grow">${lib.map(t =>
+        `<option value="${esc(t.file)}" ${t.file === m.track ? "selected" : ""}>${esc(t.title)} · ${esc(t.mood)}</option>`).join("")}
+        ${m.track ? "" : '<option value="" selected>— none —</option>'}</select>
+      <button id="mnext" title="Another track with the same mood">Next</button>
+    </div>
+    <div class="row">
+      <select id="mmood" title="Pick a track by mood">${moods.map(x =>
+        `<option ${x === m.mood ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      <input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="Music level under your voice">
+      <span id="mvoltxt" class="muted">${m.volume_db} dB</span>
+    </div>
+    ${m.track ? `<audio controls preload="none" src="/music/${encodeURIComponent(m.track)}"></audio>` : ""}`;
+}
+
+function findUrl(q) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q || ""); }
+let activeOv = null;   // the image card last clicked: Ctrl+V replaces its picture
+
+function renderSelbar2() {
+  const ready = S.plan && S.status.state !== "archived";
+  $("#selbar2").hidden = !ready || !sel.size;
+  if ($("#selbar2").hidden) return;
+  const media = (S.clips || []).filter(c => c.role !== "talk");
+  const stills = media.filter(c => c.role === "still");
+  const keep = $("#laymedia").value;
+  $("#laymedia").innerHTML = media.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("")
+    || '<option value="">(no screenshots or recordings uploaded)</option>';
+  if (keep) $("#laymedia").value = keep;
+  $("#ovmedia").innerHTML = stills.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("");
+  const kind = $("#ovkind").value, img = kind === "image";
+  $("#ovmedia").hidden = !img; $("#ovq").hidden = img || kind === "file";
+  $("#ovfind").hidden = img || kind === "file";
+  $("#ovfind").href = findUrl($("#ovq").value || wordsText(...selSpan(), 4));
+  $("#bov").textContent = kind === "file" ? "Choose file…" : "Add image";
+  $("#laymedia").hidden = $("#lay").value === "face";
+}
+
+function selSpan() {
+  const ids = [...sel].sort((a, b) => a - b);
+  return ids.length ? [ids[0], ids[ids.length - 1]] : null;
 }
 
 function renderTranscript() {
@@ -125,6 +234,9 @@ function renderTranscript() {
     return;
   }
   const names = Object.fromEntries((S.clips || []).map(c => [c.id, c.name]));
+  const segOf = {}, ovOf = {};
+  (S.segments || []).forEach(s => { for (let i = s.from_word; i <= s.to_word; i++) segOf[i] = s; });
+  (S.overlays || []).forEach(o => { for (let i = o.at_word; i <= o.until_word; i++) ovOf[i] = o; });
   let html = "", lastClip = null;
   for (const w of S.words) {
     if (w.clip !== lastClip) {
@@ -135,6 +247,9 @@ function renderTranscript() {
     if (w.cut) cls.push("cut", "r-" + (w.reason || "manual"));
     if (w.display != null && w.display !== w.text) cls.push("edited");
     if (sel.has(w.id)) cls.push("sel");
+    if (segOf[w.id]) cls.push("seg", "l-" + segOf[w.id].layout);
+    if (ovOf[w.id]) cls.push("ovw");
+    if (ovOf[w.id] && ovOf[w.id].at_word === w.id) html += `<span class="ovtag" title="image card ${esc(ovOf[w.id].id)}">${esc(ovOf[w.id].id)}</span>`;
     const title = w.cut ? `cut: ${w.reason || "manual"}` + (w.display ? ` · caption: ${w.display}` : "")
                         : (w.display && w.display !== w.text ? `heard: ${w.text}` : `${fmtTime(w.t)}`);
     html += `<span class="${cls.join(" ")}" data-id="${w.id}" title="${esc(title)}">${esc(w.display ?? w.text)}</span> `;
@@ -153,6 +268,7 @@ function updateSelbar() {
   $("#bcut").disabled = !ready || !words.length || nCut === words.length;
   $("#brestore").disabled = !ready || !nCut;
   $("#bedit").disabled = !ready || !words.length;
+  renderSelbar2();
 }
 
 function showBanner(msg, error = false) {
@@ -178,6 +294,7 @@ const tbox = $("#transcript");
 tbox.addEventListener("mousedown", e => {
   const el = wordEl(e.target); if (!el || e.target.tagName === "INPUT") return;
   e.preventDefault();
+  if (activeOv) { activeOv = null; renderOverlays(); }  // pasting now adds a new card for these words
   const id = +el.dataset.id;
   if (e.shiftKey && anchor != null) selectRange(anchor, id);
   else { anchor = id; sel = new Set([id]); }
@@ -204,12 +321,13 @@ document.addEventListener("mouseup", e => {
 tbox.addEventListener("dblclick", e => { const el = wordEl(e.target); if (el) editCaption(); });
 
 // ---------------------------------------------------------------- edits
-async function mutate(path, body) {
+async function mutate(path, body, method) {
   if (busy) return;
   busy = true;
   try {
     // Always POST with a JSON body (undo has no payload; without a body api() would send a GET).
-    const res = await api(`/api/jobs/${encodeURIComponent(JOB)}${path}`, { json: body ?? {} });
+    const url = `/api/jobs/${encodeURIComponent(JOB)}${path}`;
+    const res = method === "DELETE" ? await api(url, { method }) : await api(url, { json: body ?? {} });
     setState(res.state || res);
     return res;
   } catch (e) {
@@ -276,6 +394,116 @@ $("#clips").addEventListener("change", e => {
   const c = e.target.dataset.clip;
   if (c) mutate(`/clips/${encodeURIComponent(c)}`, { frame: e.target.value });
 });
+// Layout / image / music controls
+$("#lay").onchange = renderSelbar2;
+$("#ovkind").onchange = renderSelbar2;
+$("#blay").onclick = () => {
+  const span = selSpan(); if (!span) return;
+  const layout = $("#lay").value;
+  mutate("/segments", { from_word: span[0], to_word: span[1], layout, media: layout === "face" ? null : $("#laymedia").value });
+};
+$("#bzoom").onclick = () => {
+  const span = selSpan(); if (span) mutate("/segments", { from_word: span[0], to_word: span[1], layout: "face", zoom: 1.15 });
+};
+$("#bov").onclick = async () => {
+  const span = selSpan(); if (!span) return;
+  const kind = $("#ovkind").value;
+  if (kind === "file") { $("#ovfile").click(); return; }
+  const body = { at_word: span[0], until_word: span[1], kind, query: $("#ovq").value, media: kind === "image" ? $("#ovmedia").value : null };
+  $("#bov").textContent = kind === "image" ? "Adding…" : "Searching…";
+  await mutate("/overlays", body);
+  renderSelbar2();
+};
+$("#ovq").addEventListener("input", () => { $("#ovfind").href = findUrl($("#ovq").value); });
+
+async function postForm(path, fd) {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch(`/api/jobs/${encodeURIComponent(JOB)}${path}`, { method: "POST", body: fd });
+    let data = null; try { data = await r.json(); } catch {}
+    if (!r.ok) throw new Error((data && data.detail) || r.statusText);
+    setState(data);
+  } catch (err) { showBanner(err.message, true); }
+  finally { busy = false; }
+}
+function addImageFile(file) {
+  const span = selSpan(); if (!span || !file) return false;
+  const fd = new FormData();
+  fd.append("at_word", span[0]); fd.append("until_word", span[1]); fd.append("file", file, file.name || "pasted.png");
+  postForm("/overlays/upload", fd);
+  return true;
+}
+function replaceImageFile(ov, file) {
+  const fd = new FormData(); fd.append("file", file, file.name || "pasted.png");
+  postForm(`/overlays/${encodeURIComponent(ov)}/upload`, fd);
+}
+$("#ovfile").addEventListener("change", e => { addImageFile(e.target.files[0]); e.target.value = ""; });
+// Paste an image copied from any website: replaces the picture on the last-clicked card,
+// or adds a new card over the selected words.
+document.addEventListener("paste", e => {
+  if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName) && !document.activeElement.matches("[data-ovq]")) return;
+  const file = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith("image/"));
+  if (!file || !S?.plan) return;
+  e.preventDefault();
+  if (activeOv && S.overlays?.some(o => o.id === activeOv)) { replaceImageFile(activeOv, file); log("note", `Pasted image into ${activeOv}.`); }
+  else if (addImageFile(file)) log("note", "Added your pasted image as a new card.");
+  else showBanner("Select some words first (or click an image card), then paste.", true);
+});
+// Dropping an image file on a card works too.
+document.addEventListener("dragover", e => { if (e.target.closest?.("[data-ov], #transcript")) e.preventDefault(); });
+document.addEventListener("drop", e => {
+  const file = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith("image/"));
+  if (!file) return;
+  const ov = e.target.closest?.("[data-ov]")?.dataset.ov;
+  if (ov) { e.preventDefault(); replaceImageFile(ov, file); }
+  else if (e.target.closest?.("#transcript")) { e.preventDefault(); addImageFile(file); }
+});
+$("#ovq").addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") $("#bov").click(); });
+document.addEventListener("click", e => {
+  const j = e.target.closest("[data-jump]");
+  if (j) { e.preventDefault(); jumpTo(+j.dataset.jump); }
+  const ds = e.target.closest("[data-delseg]");
+  if (ds) mutate(`/segments/${encodeURIComponent(ds.dataset.delseg)}`, null, "DELETE");
+  const ov = e.target.closest("[data-ov]")?.dataset.ov;
+  if (!e.target.closest("#overlays")) { /* clicks elsewhere keep the active card */ }
+  if (!ov) return;
+  activeOv = ov;
+  document.querySelectorAll("#overlays .ov").forEach(el => el.classList.toggle("active", el.dataset.ov === ov));
+  const base = `/overlays/${encodeURIComponent(ov)}`;
+  if (e.target.matches("[data-asset]")) mutate(base, { asset: e.target.dataset.asset });
+  else if (e.target.closest("[data-delov]")) mutate(base, null, "DELETE");
+  else if (e.target.closest("[data-ovsearch]")) {
+    const q = e.target.closest(".ov").querySelector("[data-ovq]").value;
+    e.target.textContent = "Searching…";
+    mutate(base, { query: q });
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.target.matches?.("[data-ovq]") && e.key === "Enter") {
+    e.target.closest(".ov").querySelector("[data-ovsearch]").click();
+  }
+}, true);
+document.addEventListener("change", async e => {
+  const ov = e.target.closest?.("[data-ov]")?.dataset.ov;
+  if (ov && e.target.matches("[data-ovpos]")) mutate(`/overlays/${encodeURIComponent(ov)}`, { position: e.target.value });
+  if (ov && e.target.matches("[data-ovup]") && e.target.files[0]) {
+    const fd = new FormData(); fd.append("file", e.target.files[0]);
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(JOB)}/overlays/${encodeURIComponent(ov)}/upload`, { method: "POST", body: fd });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || r.statusText);
+      setState(data);
+    } catch (err) { showBanner(err.message, true); }
+  }
+  if (e.target.id === "mon") mutate("/music", { enabled: e.target.checked });
+  if (e.target.id === "mtrack" && e.target.value) mutate("/music", { track: e.target.value });
+  if (e.target.id === "mmood") mutate("/music", { mood: e.target.value });
+  if (e.target.id === "mvol") mutate("/music", { volume_db: +e.target.value });
+});
+document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltxt").textContent = e.target.value + " dB"; });
+document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
+
 $("#srt").onclick = () => { location.href = `/api/jobs/${encodeURIComponent(JOB)}/download/srt`; };
 $("#cleanup").onclick = async () => {
   if (!confirm("Delete all videos for this job (proxies, previews, final)? The small edit files are kept. This can't be undone.")) return;
@@ -329,7 +557,7 @@ document.addEventListener("keydown", e => {
   else if (k === "r") { e.preventDefault(); restoreSel(); }
   else if (k === "e" || e.key === "Enter") { e.preventDefault(); editCaption(); }
   else if (e.key === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
-  else if (e.key === "Escape") { sel.clear(); paintSelection(); }
+  else if (e.key === "Escape") { sel.clear(); activeOv = null; paintSelection(); renderOverlays(); }
 });
 
 // ---------------------------------------------------------------- playhead highlight

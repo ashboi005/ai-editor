@@ -66,15 +66,15 @@ def test_set_frame_rejects_unknown(job):
 
 def test_validate_drops_bad_ops():
     ops = [
-        {"op": "cut", "ids": [1, 2, 999], "text": "", "clip": ""},
-        {"op": "caption", "ids": [3, 4], "text": "x", "clip": ""},   # caption needs exactly one id
-        {"op": "frame", "ids": [], "text": "fitblur", "clip": "c9"},  # unknown clip
-        {"op": "frame", "ids": [], "text": "fitblur", "clip": "c1"},
-        {"op": "unsupported", "ids": [], "text": "Music comes in M4.", "clip": ""},
+        {"op": "cut", "ids": [1, 2, 999], "text": "", "target": ""},
+        {"op": "caption", "ids": [3, 4], "text": "x", "target": ""},   # caption needs exactly one id
+        {"op": "frame", "ids": [], "text": "fitblur", "target": "c9"},  # unknown clip
+        {"op": "frame", "ids": [], "text": "fitblur", "target": "c1"},
+        {"op": "unsupported", "ids": [], "text": "Sound effects are not supported.", "target": ""},
     ]
     good, notes = validate(ops, word_ids={1, 2, 3, 4}, clip_ids={"c1"})
-    assert good == [{"op": "cut", "ids": [1, 2]}, {"op": "frame", "clip": "c1", "text": "fitblur"}]
-    assert "Music comes in M4." in notes
+    assert good == [{"op": "cut", "ids": [1, 2]}, {"op": "frame", "target": "c1", "text": "fitblur"}]
+    assert "Sound effects are not supported." in notes
     assert len(notes) == 3
 
 
@@ -97,3 +97,37 @@ def test_ui_state_has_output_times(job):
     assert all(w["t"] is None for w in s["words"] if w["cut"])
     assert [c["id"] for c in s["clips"]] == ["c1", "c2"]
     assert s["plan"]["duration"] > 0
+
+
+def test_ai_visual_ops_one_undo_step_and_failures_reported(job, monkeypatch):
+    clips = CLIPS + [Clip(id="c3", src="shot.png", role=Role.still, width=1280, height=720, media="x.png")]
+    job.save("clips.json", clips)
+    monkeypatch.setattr(edits.assets, "fetch", lambda *a, **k: [])  # web search finds nothing
+    ops = [{"op": "layout", "ids": [3, 5], "text": "cutaway", "target": "c3"},
+           {"op": "zoom", "ids": [8, 9], "text": "1.15"},
+           {"op": "add_image", "ids": [10, 11], "text": "PlayStation", "target": "logo"},
+           {"op": "hook", "text": "Hi"}]
+    good, notes = validate(ops, {w.id for w in words_of(job)}, {"c1", "c2", "c3"},
+                           media_ids={"c3"}, still_ids={"c3"})
+    assert len(good) == 4 and not notes
+    v0 = job.load("plan.json", EditPlan).version
+    notes = apply_ops(job, good, "AI: visuals")
+    assert any("No usable images" in n for n in notes)
+    plan = job.load("plan.json", EditPlan)
+    assert [(s.layout, s.zoom) for s in plan.segments] == [("cutaway", 1.0), ("face", 1.15)]
+    assert plan.hook_text == "Hi" and plan.version > v0
+    assert history.entries(job) == ["AI: visuals"]
+    edits.undo(job)
+    plan = job.load("plan.json", EditPlan)
+    assert plan.segments == [] and plan.hook_text is None
+
+
+def test_set_layout_trims_overlapping(job):
+    clips = CLIPS + [Clip(id="c3", src="rec.mp4", role=Role.broll, width=1920, height=1080, media="x.mp4")]
+    job.save("clips.json", clips)
+    edits.set_layout(job, 2, 10, "cutaway", media="c3")
+    edits.set_layout(job, 5, 6, "split", media="c3")
+    segs = job.load("plan.json", EditPlan).segments
+    assert [(s.from_word, s.to_word, s.layout) for s in segs] == [
+        (2, 4, "cutaway"), (5, 6, "split"), (7, 10, "cutaway")]
+    assert len({s.id for s in segs}) == 3

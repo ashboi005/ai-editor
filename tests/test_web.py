@@ -21,6 +21,7 @@ def clips(media):
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("EDITOR_JOBS_DIR", str(tmp_path / "jobs"))
     monkeypatch.setenv("EDITOR_ALLOW_FIXTURE", "1")
+    monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path / "music"))
     monkeypatch.setattr(llm, "available", lambda: [])
     with TestClient(create_app(Worker(sync=True))) as c:
         yield c
@@ -102,3 +103,56 @@ def test_rejects_bad_job_ids(client):
 def test_pages_served(client):
     assert client.get("/").status_code == 200
     assert client.get("/api/info").json()["llm"] == []
+
+
+def test_layouts_images_music_api(client, clips, media, monkeypatch, tmp_path):
+    from editor import music as music_mod
+    with open(clips[0], "rb") as a, open(clips[1], "rb") as b, open(media["still"], "rb") as c:
+        r = client.post("/api/jobs", files=[("files", ("take1.mp4", a, "video/mp4")),
+                                            ("files", ("take2.mp4", b, "video/mp4")),
+                                            ("files", ("shot.png", c, "image/png"))],
+                        data={"meta": json.dumps({"use_llm": False, "fixture": str(FIXTURE)})})
+    jid = r.json()["id"]
+    base = f"/api/jobs/{jid}"
+    s = client.get(base).json()
+    # Rules-only plan: the screenshot is shown once as a cutaway.
+    assert [x["media"] for x in s["segments"]] == ["c3"]
+
+    s = client.post(f"{base}/segments", json={"from_word": 2, "to_word": 4, "layout": "split", "media": "c3"}).json()
+    assert any(x["layout"] == "split" for x in s["segments"])
+    assert client.post(f"{base}/segments", json={"from_word": 2, "to_word": 4, "layout": "split",
+                                                  "media": "c1"}).status_code == 400  # talk clip
+    s = client.post(f"{base}/segments", json={"from_word": 2, "to_word": 4, "layout": "face"}).json()
+    assert not any(x["layout"] == "split" for x in s["segments"])
+
+    with open(media["logo"], "rb") as f:
+        s = client.post(f"{base}/overlays/upload", data={"at_word": 16, "until_word": 17},
+                        files={"file": ("logo.png", f, "image/png")}).json()
+    ov = s["overlays"][0]
+    assert ov["asset"] and ov["candidates"][0]["url"].startswith(f"/jobs/{jid}/assets/")
+    assert client.get(ov["candidates"][0]["url"]).status_code == 200
+    s = client.post(f"{base}/overlays/{ov['id']}", json={"position": "center"}).json()
+    assert s["overlays"][0]["position"] == "center"
+    with open(media["still"], "rb") as f:
+        s = client.post(f"{base}/overlays/{ov['id']}/upload", files={"file": ("x.png", f, "image/png")}).json()
+    assert len(s["overlays"][0]["candidates"]) == 2
+    bad = client.post(f"{base}/overlays/upload", data={"at_word": 16, "until_word": 17},
+                      files={"file": ("x.png", b"not an image", "image/png")})
+    assert bad.status_code == 400
+
+    assert client.post(f"{base}/music", json={"enabled": True}).status_code == 400  # empty library
+    import shutil
+    shutil.copy(media["song"], music_mod.music_dir() / "song.mp3")
+    music_mod.save_manifest([music_mod.Track(file="song.mp3", mood="chill", duration=30, lufs=-20)])
+    s = client.post(f"{base}/music", json={"enabled": True}).json()
+    assert s["music"]["track"] == "song.mp3" and s["library"][0]["mood"] == "chill"
+    s = client.post(f"{base}/music", json={"volume_db": -26}).json()
+    assert s["music"]["volume_db"] == -26
+    assert s["preview"]["version"] == s["plan"]["version"]  # sync worker rendered it all
+    graph = (Path(s["stats"]["job"]) / "graph_preview.txt").read_text()
+    assert "sidechaincompress" in graph and "enable='between" in graph
+
+    s = client.delete(f"{base}/overlays/{ov['id']}").json()
+    assert s["overlays"] == []
+    s = client.post(f"{base}/undo", json={}).json()["state"]
+    assert len(s["overlays"]) == 1

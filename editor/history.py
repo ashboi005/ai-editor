@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
+from contextlib import contextmanager
 from datetime import datetime
 
 from editor.job import Job
@@ -25,8 +27,28 @@ def _snapshots(job: Job):
     return sorted((p for p in _dir(job).iterdir() if p.is_dir()), key=lambda p: p.name)
 
 
+_local = threading.local()
+
+
+@contextmanager
+def batch(job: Job, label: str):
+    """Group several edits into ONE undo step: the first snapshot inside the block is taken
+    (with this label), later ones are skipped. Nothing is recorded if no edit happens."""
+    prev = getattr(_local, "batch", None)
+    _local.batch = {"dir": job.dir, "label": label, "taken": False}
+    try:
+        yield
+    finally:
+        _local.batch = prev
+
+
 def snapshot(job: Job, label: str) -> None:
     """Save the current state so the next change can be undone."""
+    b = getattr(_local, "batch", None)
+    if b is not None and b["dir"] == job.dir:
+        if b["taken"]:
+            return
+        b["taken"], label = True, b["label"]
     with job.lock:
         snaps = _snapshots(job)
         n = int(snaps[-1].name) + 1 if snaps else 1

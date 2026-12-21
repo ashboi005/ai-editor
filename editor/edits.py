@@ -8,13 +8,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from editor import history
+from typing import Callable
+
+from editor import assets, history
+from editor import music as music_mod
 from editor.job import Job
-from editor.models import Clip, EditPlan, Word
-from editor.pipeline import latest_output, plan_from_words
+from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.timeline import place_words, total
 
 FRAMES = {"fill", "fitblur"}
+OVERLAY_KINDS = {"logo", "photo", "image"}
+POSITIONS = {"top", "center"}
 
 
 class EditError(ValueError):
@@ -63,13 +68,260 @@ def set_frame(job: Job, clip_id: str, frame: str, label: str | None = None) -> E
         return plan_from_words(job, clips, words)
 
 
-def set_hook(job: Job, text: str, label: str = "Hook text") -> EditPlan:
+def edit_plan(job: Job, label: str, fn: Callable[[EditPlan], None]) -> EditPlan:
+    """Change plan.json as one undo step. fn validates and mutates the plan; if it raises,
+    nothing is saved and no undo step is left behind."""
     with job.lock:
-        history.snapshot(job, label)
+        if not job.has("plan.json"):
+            raise EditError("This job hasn't finished processing yet.")
         plan = job.load("plan.json", EditPlan)
-        plan.hook_text = text.strip() or None
+        fn(plan)
+        history.snapshot(job, label)
+        plan.version += 1
         job.save("plan.json", plan)
         return plan
+
+
+def set_hook(job: Job, text: str, label: str = "Hook text") -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        plan.hook_text = text.strip()[:80] or None
+    return edit_plan(job, label, fn)
+
+
+# ---- layouts -------------------------------------------------------------------------
+def _next_id(prefix: str, ids: list[str]) -> str:
+    n = max((int(i[len(prefix):]) for i in ids if i[len(prefix):].isdigit()), default=0) + 1
+    return f"{prefix}{n}"
+
+
+def _clear_range(segs: list[Segment], a: int, b: int) -> list[Segment]:
+    """Remove words a..b from existing segments (trimming or splitting them)."""
+    out: list[Segment] = []
+    for s in segs:
+        if s.to_word < a or s.from_word > b:
+            out.append(s)
+            continue
+        if s.from_word < a:
+            out.append(s.model_copy(update={"to_word": a - 1}))
+        if s.to_word > b:
+            ids = [x.id for x in segs + out]
+            out.append(s.model_copy(update={"from_word": b + 1, "id": _next_id("s", ids)}))
+    return out
+
+
+def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str | None = None,
+               zoom: float = 1.0, media_start: float = 0.0, synced: bool = False,
+               label: str | None = None) -> EditPlan:
+    """Apply a layout to words from_word..to_word. layout "face" with zoom 1.0 resets that span."""
+    if layout not in LAYOUTS:
+        raise EditError(f"Unknown layout '{layout}' (use {', '.join(LAYOUTS)})")
+    a, b = sorted((int(from_word), int(to_word)))
+    clips, words = _load(job)
+    if not any(a <= w.id <= b for w in words):
+        raise EditError("Those words don't exist.")
+    if layout != "face":
+        clip = next((c for c in clips if c.id == media), None)
+        if clip is None or clip.role == Role.talk:
+            raise EditError("Pick a screenshot or screen recording to show for this layout.")
+    zoom = max(1.0, min(1.4, float(zoom or 1.0)))
+
+    def fn(plan: EditPlan) -> None:
+        segs = _clear_range(plan.segments, a, b)
+        if layout != "face" or zoom > 1.0:
+            segs.append(Segment(id=_next_id("s", [s.id for s in segs]), from_word=a, to_word=b,
+                                layout=layout, media=media if layout != "face" else None, zoom=zoom,
+                                media_start=max(0.0, float(media_start or 0)), synced=bool(synced)))
+        plan.segments = sorted(segs, key=lambda s: s.from_word)
+    what = layout if layout != "face" or zoom == 1.0 else f"zoom {zoom:.2f}"
+    return edit_plan(job, label or f"Layout {what} on words {a}-{b}", fn)
+
+
+def remove_segment(job: Job, seg_id: str) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        if not any(s.id == seg_id for s in plan.segments):
+            raise EditError(f"No layout {seg_id}")
+        plan.segments = [s for s in plan.segments if s.id != seg_id]
+    return edit_plan(job, f"Remove layout {seg_id}", fn)
+
+
+# ---- image overlays ------------------------------------------------------------------
+def _overlay(plan: EditPlan, ov_id: str) -> Overlay:
+    ov = next((o for o in plan.overlays if o.id == ov_id), None)
+    if ov is None:
+        raise EditError(f"No overlay {ov_id}")
+    return ov
+
+
+def add_overlay(job: Job, at_word: int, until_word: int, kind: str, query: str = "",
+                media: str | None = None, position: str = "top", label: str | None = None) -> EditPlan:
+    """Add an image card. Searches the web for logo/photo (network, a few seconds)."""
+    if kind not in OVERLAY_KINDS:
+        raise EditError(f"Unknown overlay kind '{kind}'")
+    a, b = sorted((int(at_word), int(until_word)))
+    clips, words = _load(job)
+    if not any(a <= w.id <= b for w in words):
+        raise EditError("Those words don't exist.")
+    with job.lock:
+        plan = job.load("plan.json", EditPlan)
+        ov = Overlay(id=_next_id("o", [o.id for o in plan.overlays]), at_word=a, until_word=b,
+                     kind=kind, query=query.strip()[:100],
+                     position=position if position in POSITIONS else "top")
+        if kind == "image":
+            clip = next((c for c in clips if c.id == media and c.role == Role.still), None)
+            if clip is None:
+                raise EditError("Pick one of your screenshots for an image card.")
+            found = [assets.from_clip(job, ov, clip)]
+        else:
+            if not ov.query:
+                raise EditError("Say what to search for (e.g. 'PlayStation' or 'RTX 5090 card').")
+            found = assets.fetch(job, ov)
+            if not found:
+                raise EditError(f"No usable images found for '{ov.query}'. "
+                                "Try another search, or upload one.")
+        ov.candidates = [x.id for x in found]
+        ov.asset = found[0].id
+
+        def fn(p: EditPlan) -> None:
+            p.overlays = sorted(p.overlays + [ov], key=lambda o: o.at_word)
+        return edit_plan(job, label or f"Add {kind} '{ov.query or media}'", fn)
+
+
+def add_overlay_upload(job: Job, at_word: int, until_word: int, data: bytes, filename: str,
+                       position: str = "top") -> EditPlan:
+    """Add an image card from a file the user found themselves (upload or paste)."""
+    a, b = sorted((int(at_word), int(until_word)))
+    _, words = _load(job)
+    if not any(a <= w.id <= b for w in words):
+        raise EditError("Those words don't exist.")
+    with job.lock:
+        plan = job.load("plan.json", EditPlan)
+        ov = Overlay(id=_next_id("o", [o.id for o in plan.overlays]), at_word=a, until_word=b,
+                     kind="photo", query="", position=position if position in POSITIONS else "top")
+        try:
+            asset = assets.add_upload(job, ov, data, filename)
+        except OSError:
+            raise EditError("That file isn't an image I can read.")
+        ov.candidates, ov.asset = [asset.id], asset.id
+
+        def fn(p: EditPlan) -> None:
+            p.overlays = sorted(p.overlays + [ov], key=lambda o: o.at_word)
+        return edit_plan(job, f"Add your image '{filename[:40]}'", fn)
+
+
+def choose_asset(job: Job, ov_id: str, asset_id: str) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        ov = _overlay(plan, ov_id)
+        if asset_id not in ov.candidates:
+            raise EditError("That image isn't one of this overlay's options.")
+        ov.asset = asset_id
+    return edit_plan(job, f"Swap image on {ov_id}", fn)
+
+
+def next_asset(job: Job, ov_id: str) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        ov = _overlay(plan, ov_id)
+        if len(ov.candidates) < 2:
+            raise EditError("No other images for this overlay - search again instead.")
+        i = ov.candidates.index(ov.asset) if ov.asset in ov.candidates else -1
+        ov.asset = ov.candidates[(i + 1) % len(ov.candidates)]
+    return edit_plan(job, f"Next image on {ov_id}", fn)
+
+
+def requery(job: Job, ov_id: str, query: str) -> EditPlan:
+    query = query.strip()
+    if not query:
+        raise EditError("Type what to search for.")
+    with job.lock:
+        ov = _overlay(job.load("plan.json", EditPlan), ov_id)
+        kind_ov = ov.model_copy(update={"kind": "photo" if ov.kind == "image" else ov.kind})
+        found = assets.fetch(job, kind_ov, query)
+        if not found:
+            raise EditError(f"No new usable images found for '{query}'.")
+
+        def fn(plan: EditPlan) -> None:
+            o = _overlay(plan, ov_id)
+            o.query, o.kind = query[:100], kind_ov.kind
+            o.candidates = [x.id for x in found] + [c for c in o.candidates if c not in {x.id for x in found}]
+            o.asset = found[0].id
+        return edit_plan(job, f"Search '{query}' for {ov_id}", fn)
+
+
+def upload_asset(job: Job, ov_id: str, data: bytes, filename: str) -> EditPlan:
+    with job.lock:
+        ov = _overlay(job.load("plan.json", EditPlan), ov_id)
+        try:
+            a = assets.add_upload(job, ov, data, filename)
+        except OSError:
+            raise EditError("That file isn't an image I can read.")
+
+        def fn(plan: EditPlan) -> None:
+            o = _overlay(plan, ov_id)
+            o.candidates = [a.id] + o.candidates
+            o.asset = a.id
+            if o.kind == "logo" and a.kind != "logo":
+                o.kind = "photo"
+        return edit_plan(job, f"Upload image for {ov_id}", fn)
+
+
+def update_overlay(job: Job, ov_id: str, position: str | None = None, at_word: int | None = None,
+                   until_word: int | None = None) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        ov = _overlay(plan, ov_id)
+        if position is not None:
+            if position not in POSITIONS:
+                raise EditError("position must be top or center")
+            ov.position = position
+        if at_word is not None and until_word is not None:
+            ov.at_word, ov.until_word = sorted((int(at_word), int(until_word)))
+    return edit_plan(job, f"Move overlay {ov_id}", fn)
+
+
+def remove_overlay(job: Job, ov_id: str) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        _overlay(plan, ov_id)
+        plan.overlays = [o for o in plan.overlays if o.id != ov_id]
+    return edit_plan(job, f"Remove overlay {ov_id}", fn)
+
+
+# ---- music -----------------------------------------------------------------------------
+def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
+              track: str | None = None, volume_db: float | None = None, next_track: bool = False,
+              label: str = "Music") -> EditPlan:
+    library = {t.file: t for t in music_mod.load_manifest() if (music_mod.music_dir() / t.file).exists()}
+
+    def fn(plan: EditPlan) -> None:
+        m = plan.music or Music(enabled=False)
+        length = total(plan.ranges)
+        if track is not None:
+            if track not in library:
+                raise EditError(f"'{track}' isn't in the music library.")
+            t = library[track]
+            m = Music(enabled=True, mood=t.mood, energy=t.energy, track=t.file, volume_db=m.volume_db)
+        elif mood is not None or next_track:
+            if not library:
+                raise EditError("The music library is empty - add tracks to the music folder "
+                                "and run 'editor music scan'.")
+            picked = music_mod.pick(mood if mood is not None else m.mood, m.energy, length,
+                                    exclude=m.track if next_track else None)
+            if picked is None:
+                raise EditError("No other track fits.")
+            picked.volume_db = m.volume_db
+            m = picked
+        if enabled is not None:
+            m.enabled = bool(enabled)
+            if m.enabled and not m.track:
+                picked = music_mod.pick(m.mood, m.energy, length)
+                if picked is None:
+                    raise EditError("The music library is empty.")
+                picked.volume_db = m.volume_db
+                m = picked
+        if volume_db is not None:
+            m.volume_db = max(-40.0, min(-6.0, float(volume_db)))
+        plan.music = m
+    plan = edit_plan(job, label, fn)
+    if plan.music and plan.music.enabled and plan.music.track:
+        music_mod.mark_used(plan.music.track)
+    return plan
 
 
 def undo(job: Job) -> str | None:
@@ -105,6 +357,19 @@ def ui_state(job: Job) -> dict:
                         for w in words]
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text}
+        out["segments"] = [s.model_dump() for s in plan.segments]
+        amap = load_assets(job)
+
+        def asset_info(aid: str) -> dict | None:
+            a: Asset | None = amap.get(aid)
+            if a is None:
+                return None
+            return {"id": a.id, "url": f"/jobs/{job.id}/{a.path}", "source": a.source,
+                    "title": a.title, "credit": a.credit, "w": a.width, "h": a.height}
+        out["overlays"] = [{**o.model_dump(exclude={"candidates"}),
+                            "candidates": [x for x in map(asset_info, o.candidates) if x]}
+                           for o in plan.overlays]
+        out["music"] = plan.music.model_dump() if plan.music else None
     for q in ("preview", "final"):
         f = latest_output(job, q)
         if f is not None:
@@ -112,4 +377,7 @@ def ui_state(job: Job) -> dict:
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
     if job.has("stats.json"):
         out["stats"] = job.load("stats.json", dict)
+    out["library"] = [{"file": t.file, "title": t.title or Path(t.file).stem, "mood": t.mood,
+                       "energy": t.energy, "duration": round(t.duration)}
+                      for t in music_mod.load_manifest()]
     return out

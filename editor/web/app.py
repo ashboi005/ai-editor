@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from editor import edits, llm
+from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
@@ -50,6 +51,42 @@ class PromptBody(BaseModel):
 
 class RenderBody(BaseModel):
     quality: str = "preview"
+
+
+class LayoutBody(BaseModel):
+    from_word: int
+    to_word: int
+    layout: str
+    media: str | None = None
+    zoom: float = 1.0
+    media_start: float = 0.0
+    synced: bool = False
+
+
+class OverlayBody(BaseModel):
+    at_word: int
+    until_word: int
+    kind: str
+    query: str = ""
+    media: str | None = None
+    position: str = "top"
+
+
+class OverlayPatch(BaseModel):
+    asset: str | None = None      # choose one of the candidates
+    next: bool = False            # cycle to the next candidate
+    query: str | None = None      # search again
+    position: str | None = None
+    at_word: int | None = None
+    until_word: int | None = None
+
+
+class MusicBody(BaseModel):
+    enabled: bool | None = None
+    mood: str | None = None
+    track: str | None = None
+    volume_db: float | None = None
+    next: bool = False
 
 
 # ---- helpers -------------------------------------------------------------------------
@@ -108,6 +145,7 @@ def create_app(worker: Worker | None = None) -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.mount("/jobs", StaticFiles(directory=jobs_root()), name="jobs")
+    app.mount("/music", StaticFiles(directory=music_mod.music_dir()), name="music")
 
     # ---- API -----------------------------------------------------------------------
     @app.get("/api/info")
@@ -197,6 +235,66 @@ def create_app(worker: Worker | None = None) -> FastAPI:
         queue_render(job)
         return state(job)
 
+    def edit(job: Job, fn, *args, **kwargs) -> dict:
+        try:
+            fn(job, *args, **kwargs)
+        except edits.EditError as e:
+            raise HTTPException(400, str(e))
+        queue_render(job)
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/segments")
+    def post_segment(job_id: str, body: LayoutBody):
+        return edit(get_job(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
+                    media=body.media, zoom=body.zoom, media_start=body.media_start, synced=body.synced)
+
+    @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
+    def delete_segment(job_id: str, seg_id: str):
+        return edit(get_job(job_id), edits.remove_segment, seg_id)
+
+    @app.post("/api/jobs/{job_id}/overlays")
+    def post_overlay(job_id: str, body: OverlayBody):
+        return edit(get_job(job_id), edits.add_overlay, body.at_word, body.until_word, body.kind,
+                    query=body.query, media=body.media, position=body.position)
+
+    @app.post("/api/jobs/{job_id}/overlays/upload")
+    async def upload_new_overlay(job_id: str, at_word: int = Form(...), until_word: int = Form(...),
+                                 file: UploadFile = File(...)):
+        job = get_job(job_id)
+        data = await file.read(16 * 1024 * 1024 + 1)
+        if len(data) > 16 * 1024 * 1024:
+            raise HTTPException(413, "Image too large (16 MB max)")
+        return edit(job, edits.add_overlay_upload, at_word, until_word, data, file.filename or "pasted.png")
+
+    @app.post("/api/jobs/{job_id}/overlays/{ov_id}")
+    def patch_overlay(job_id: str, ov_id: str, body: OverlayPatch):
+        job = get_job(job_id)
+        if body.asset:
+            return edit(job, edits.choose_asset, ov_id, body.asset)
+        if body.next:
+            return edit(job, edits.next_asset, ov_id)
+        if body.query is not None:
+            return edit(job, edits.requery, ov_id, body.query)
+        return edit(job, edits.update_overlay, ov_id, position=body.position,
+                    at_word=body.at_word, until_word=body.until_word)
+
+    @app.post("/api/jobs/{job_id}/overlays/{ov_id}/upload")
+    async def upload_overlay(job_id: str, ov_id: str, file: UploadFile = File(...)):
+        job = get_job(job_id)
+        data = await file.read(16 * 1024 * 1024 + 1)
+        if len(data) > 16 * 1024 * 1024:
+            raise HTTPException(413, "Image too large (16 MB max)")
+        return edit(job, edits.upload_asset, ov_id, data, file.filename or "upload")
+
+    @app.delete("/api/jobs/{job_id}/overlays/{ov_id}")
+    def delete_overlay(job_id: str, ov_id: str):
+        return edit(get_job(job_id), edits.remove_overlay, ov_id)
+
+    @app.post("/api/jobs/{job_id}/music")
+    def post_music(job_id: str, body: MusicBody):
+        return edit(get_job(job_id), edits.set_music, enabled=body.enabled, mood=body.mood,
+                    track=body.track, volume_db=body.volume_db, next_track=body.next)
+
     @app.post("/api/jobs/{job_id}/ai")
     def post_ai(job_id: str, body: PromptBody):
         job = get_job(job_id)
@@ -249,7 +347,7 @@ def create_app(worker: Worker | None = None) -> FastAPI:
             raise HTTPException(409, "Job is busy")
         before = folder_mb(job.dir)
         with job.lock:
-            for d in ("media", "out", "uploads", "fonts"):
+            for d in ("media", "out", "uploads", "fonts", "assets", "cards"):
                 shutil.rmtree(job.dir / d, ignore_errors=True)
             for g in job.dir.glob("graph_*.txt"):
                 g.unlink(missing_ok=True)

@@ -37,6 +37,21 @@
       </section>
 
       <section class="panel">
+        <h3>Music</h3>
+        <div id="music"></div>
+      </section>
+
+      <section class="panel">
+        <h3>Image cards <span class="muted hint">copy any image, select words, press Ctrl+V</span></h3>
+        <div id="overlays"></div>
+      </section>
+
+      <section class="panel">
+        <h3>Layouts</h3>
+        <div id="segments"></div>
+      </section>
+
+      <section class="panel">
         <h3>Clips</h3>
         <div id="clips"></div>
       </section>
@@ -64,11 +79,39 @@
           <h3>Transcript</h3>
           <span class="muted">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
         </div>
+        <div class="selwrap">
         <div id="selbar" class="selbar">
           <span id="selinfo">Select words to cut, restore or fix captions</span>
           <button id="bcut" disabled>Cut (X)</button>
           <button id="brestore" disabled>Restore (R)</button>
           <button id="bedit" disabled>Edit caption (E)</button>
+        </div>
+        <div id="selbar2" class="selbar sel2" hidden>
+          <span class="grp">
+            <select id="lay" title="Layout while these words are spoken">
+              <option value="cutaway">Full-screen media</option>
+              <option value="split">Split (media top)</option>
+              <option value="bubble">Media + face bubble</option>
+              <option value="face">Just me (reset)</option>
+            </select>
+            <select id="laymedia" title="Which screenshot / recording to show"></select>
+            <button id="blay">Apply layout</button>
+            <button id="bzoom" title="Punch-in zoom on these words">Zoom in</button>
+          </span>
+          <span class="grp">
+            <select id="ovkind" title="Kind of image card">
+              <option value="logo">Logo</option>
+              <option value="photo">Photo (web)</option>
+              <option value="image">My screenshot</option>
+              <option value="file">Image from my computer</option>
+            </select>
+            <input id="ovq" placeholder="e.g. PlayStation, RTX 5090 card">
+            <select id="ovmedia" hidden></select>
+            <a id="ovfind" class="button" target="_blank" rel="noopener noreferrer" title="Search Google Images in a new tab, then copy an image and press Ctrl+V here">Find ↗</a>
+            <button id="bov">Add image</button>
+            <input type="file" id="ovfile" accept="image/*" hidden>
+          </span>
+        </div>
         </div>
         <div id="transcript" class="transcript"></div>
         <div class="legend">
@@ -78,6 +121,8 @@
           <span><i style="background:var(--green)"></i>AI</span>
           <span><i style="background:var(--red)"></i>you</span>
           <span><i style="background:var(--accent);height:6px;width:6px;border-radius:50%"></i>caption edited</span>
+          <span><i class="lg-seg"></i>layout</span>
+          <span><i class="lg-ov"></i>image card</span>
         </div>
       </section>
     </section>

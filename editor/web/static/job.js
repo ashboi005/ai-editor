@@ -114,7 +114,7 @@ function renderClips() {
     const roleName = { talk: "talking", broll: "b-roll", still: "screenshot" }[c.role] || c.role;
     return `<div class="clip">
       <span class="cname" title="${esc(c.name)}"><span class="badge">${esc(c.id)}</span>${esc(c.name)}</span>${frame}
-      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}</span>
+      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}${c.sync_to ? ` · in sync with ${esc(c.sync_to)} (${c.sync_offset > 0 ? "+" : ""}${c.sync_offset}s)` : ""}</span>
     </div>`;
   }).join("");
 }
@@ -137,7 +137,12 @@ function renderSegments() {
     <div class="item">
       <span class="badge l-${s.layout}">${esc(s.id)}</span>
       <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
-      <span class="muted">${s.layout === "face" ? "zoom ×" + s.zoom.toFixed(2) : LAYOUT_NAMES[s.layout] + " · " + esc(clipName(s.media))}</span>
+      ${s.layout === "face" ? `<span class="muted">zoom ×${s.zoom.toFixed(2)}</span>` : `
+        <select data-seglay="${esc(s.id)}" title="Layout">${["cutaway", "split", "bubble"].map(l =>
+          `<option value="${l}" ${l === s.layout ? "selected" : ""}>${LAYOUT_NAMES[l]}</option>`).join("")}</select>
+        <select data-segmedia="${esc(s.id)}" title="What to show">${(S.clips || []).filter(c => c.role !== "talk").map(c =>
+          `<option value="${esc(c.id)}" ${c.id === s.media ? "selected" : ""}>${esc(c.id)} · ${esc(c.name)}</option>`).join("")}</select>
+        ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}`}
       <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
     </div>`).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
 }
@@ -518,6 +523,13 @@ document.addEventListener("change", async e => {
       if (!r.ok) throw new Error(data.detail || r.statusText);
       setState(data);
     } catch (err) { showBanner(err.message, true); }
+  }
+  const sl = e.target.dataset?.seglay || e.target.dataset?.segmedia;
+  if (sl) {
+    const seg = S.segments.find(x => x.id === sl);
+    const row = e.target.closest(".item");
+    if (seg) mutate("/segments", { from_word: seg.from_word, to_word: seg.to_word,
+      layout: row.querySelector("[data-seglay]").value, media: row.querySelector("[data-segmedia]").value });
   }
   if (e.target.id === "mon") mutate("/music", { enabled: e.target.checked });
   if (e.target.id === "mtrack" && e.target.value) mutate("/music", { track: e.target.value });

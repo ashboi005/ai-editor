@@ -110,7 +110,7 @@ def _clear_range(segs: list[Segment], a: int, b: int) -> list[Segment]:
 
 
 def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str | None = None,
-               zoom: float = 1.0, media_start: float = 0.0, synced: bool = False,
+               zoom: float = 1.0, media_start: float = 0.0, synced: bool | None = None,
                label: str | None = None) -> EditPlan:
     """Apply a layout to words from_word..to_word. layout "face" with zoom 1.0 resets that span."""
     if layout not in LAYOUTS:
@@ -123,6 +123,8 @@ def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str |
         clip = next((c for c in clips if c.id == media), None)
         if clip is None or clip.role == Role.talk:
             raise EditError("Pick a screenshot or screen recording to show for this layout.")
+        if synced is None:
+            synced = clip.sync_to is not None  # recorded together: follow the talking clip
     zoom = max(1.0, min(1.4, float(zoom or 1.0)))
 
     def fn(plan: EditPlan) -> None:
@@ -351,7 +353,7 @@ def ui_state(job: Job) -> dict:
         clips = job.load("clips.json", list[Clip])
         out["clips"] = [{"id": c.id, "name": Path(c.src).name, "role": c.role.value,
                          "frame": c.frame, "landscape": c.landscape, "duration": round(c.duration, 2),
-                         "note": c.note} for c in clips]
+                         "note": c.note, "sync_to": c.sync_to, "sync_offset": c.sync_offset} for c in clips]
     if job.has("words.json") and job.has("plan.json"):
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)

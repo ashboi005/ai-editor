@@ -114,8 +114,9 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -
         zoom = 1.0 if lay != "face" and zoom < 1.05 else max(1.0, min(1.3, zoom))
         if lay == "face" and zoom == 1.0:
             continue  # a face segment without zoom does nothing
+        synced = bool(lay != "face" and by_id[media].sync_to)
         segs.append(Segment(id=f"s{i + 1}", from_word=a, to_word=b, layout=lay,
-                            media=media if lay != "face" else None, zoom=zoom))
+                            media=media if lay != "face" else None, zoom=zoom, synced=synced))
         taken.append((a, b))
 
     max_n = max(1, int(length * settings().assets.max_per_second))
@@ -167,7 +168,8 @@ def fallback(clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
             a, b = placed[idx].word.id, placed[end].word.id
             if segs and a <= segs[-1].to_word:
                 continue
-            segs.append(Segment(id=f"s{k + 1}", from_word=a, to_word=b, layout="cutaway", media=c.id))
+            segs.append(Segment(id=f"s{k + 1}", from_word=a, to_word=b, layout="cutaway", media=c.id,
+                                synced=bool(c.sync_to)))
         plan.segments = segs
     plan.music = Music(mood="", energy="medium")
     return plan
@@ -207,7 +209,8 @@ def place_unused(clips: list[Clip], words: list[Word], plan: EditPlan) -> None:
         sid = f"s{len(plan.segments) + 1}"
         while any(s.id == sid for s in plan.segments):
             sid += "x"
-        plan.segments.append(Segment(id=sid, from_word=a, to_word=b, layout="cutaway", media=c.id))
+        plan.segments.append(Segment(id=sid, from_word=a, to_word=b, layout="cutaway", media=c.id,
+                                     synced=bool(c.sync_to)))
         busy.append((a, b))
     plan.segments.sort(key=lambda s: s.from_word)
 

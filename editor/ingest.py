@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 import shutil
 from pathlib import Path
 
-from editor import ff
+from editor import ff, sync
 from editor.config import settings
 from editor.job import Job
 from editor.models import Clip, Role
@@ -15,6 +17,9 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".heic"}
 SPEECH_DB = -45.0
 # Proxies are capped at this many pixels on the long edge (final output is 1080x1920).
 PROXY_LONG_EDGE = 1920
+
+
+log = logging.getLogger(__name__)
 
 
 def classify(src: Path, info: dict) -> tuple[Role, bool]:
@@ -78,12 +83,19 @@ def ingest(job: Job, files: list[Path], roles: dict[str, Role] | None = None,
             clip.duration = float(pinfo["format"]["duration"])
             clip.width, clip.height = display_size(pinfo)
 
-            if role == Role.talk:
-                flac = job.media_dir / f"{cid}.flac"
-                ff.run(["-i", str(proxy), "-map", "0:a:0", "-ac", "1", "-ar", "16000",
-                        "-c:a", "flac", str(flac)])
-                clip.audio = flac.relative_to(job.dir).as_posix()
         clips.append(clip)
+
+    # Same moment recorded twice (face cam + screen recording with the mic on): keep one as
+    # the talking clip and show the other as b-roll in sync with it.
+    for note in sync.link_duplicates(clips, job.dir, forced=set(roles)):
+        log.info(note)
+
+    for clip in clips:
+        if clip.role == Role.talk:
+            flac = job.media_dir / f"{clip.id}.flac"
+            ff.run(["-i", str(job.dir / clip.media), "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                    "-c:a", "flac", str(flac)])
+            clip.audio = flac.relative_to(job.dir).as_posix()
 
     if not any(c.role == Role.talk for c in clips):
         raise ValueError("No clip with speech found. Mark at least one clip as 'talk'.")

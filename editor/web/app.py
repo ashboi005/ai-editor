@@ -60,7 +60,7 @@ class LayoutBody(BaseModel):
     media: str | None = None
     zoom: float = 1.0
     media_start: float = 0.0
-    synced: bool = False
+    synced: bool | None = None
 
 
 class OverlayBody(BaseModel):

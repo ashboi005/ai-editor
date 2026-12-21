@@ -242,7 +242,7 @@ ai-editor/
 
 ## 9. What you need to do before M0
 
-- [ ] Create API keys: **Deepgram**, **Groq**, **Google AI Studio (Gemini)**, **Exa**, **Pexels**. All are free with no card. You'll paste them into `config/.env` yourself.
+- [ ] Create API keys: **Deepgram**, **Groq**, **Google AI Studio (Gemini)**, **Exa**, **Pexels**. All are free with no card. You'll paste them into `.env` in the project root yourself.
 - [ ] Record one realistic 60–90 s Hinglish test take, including a couple of deliberate retakes.
 - [ ] Write the first 30–50 glossary terms you say often (brands, games, channel name).
 - [ ] Download about 20 starter music tracks (moods: upbeat-tech, chill, hype-gaming, serious-news).

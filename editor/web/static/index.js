@@ -102,7 +102,7 @@ async function loadJobs() {
   const info = await showDisk();
   if (info) {
     const warn = [];
-    if (!info.transcriber_ready) warn.push("No transcription key yet: add DEEPGRAM_API_KEY (or GROQ_API_KEY) to config/.env on the Predator.");
+    if (!info.transcriber_ready) warn.push("No transcription key yet: add DEEPGRAM_API_KEY (or GROQ_API_KEY) to .env on the Predator.");
     if (!info.llm.length) warn.push("No LLM key: captions won't be cleaned and the AI edit box is off (add GROQ_API_KEY).");
     if (warn.length) { $("#keys").hidden = false; $("#keys").innerHTML = warn.map(esc).join("<br>"); }
   }

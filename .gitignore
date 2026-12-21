@@ -11,3 +11,4 @@ samples/
 *.mp4
 *.mov
 !tests/fixtures/*.json
+.env

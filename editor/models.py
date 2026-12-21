@@ -26,6 +26,9 @@ class Clip(BaseModel):
     note: str = ""
     # "fill" crops to 9:16; "fitblur" letterboxes over a blurred copy (good for landscape screens)
     frame: str = "fill"
+    # For b-roll recorded at the same time as a talk clip: media_time = talk_time + sync_offset.
+    sync_to: str | None = None
+    sync_offset: float | None = None
 
     @property
     def landscape(self) -> bool:
@@ -66,6 +69,57 @@ class Range(BaseModel):
         return self.end - self.start
 
 
+LAYOUTS = ("face", "cutaway", "split", "bubble")
+
+
+class Segment(BaseModel):
+    """A layout applied over the words from_word..to_word (inclusive)."""
+
+    id: str
+    from_word: int
+    to_word: int
+    layout: str = "face"         # face | cutaway | split | bubble
+    media: str | None = None     # clip id of the b-roll / screenshot shown (not for "face")
+    media_start: float = 0.0     # where in the b-roll to start (ignored when synced)
+    synced: bool = False         # follow the talk clip's cuts using Clip.sync_offset
+    zoom: float = 1.0            # punch-in on the main picture (1.0 = none)
+
+
+class Overlay(BaseModel):
+    """An image card shown over the video while from at_word to until_word are spoken."""
+
+    id: str
+    at_word: int
+    until_word: int
+    kind: str = "photo"          # logo | photo | image (user-supplied)
+    query: str = ""
+    position: str = "top"        # top | center
+    candidates: list[str] = Field(default_factory=list)  # asset ids, best first
+    asset: str | None = None     # chosen asset id
+
+
+class Asset(BaseModel):
+    id: str
+    overlay: str | None = None
+    source: str                  # user | simpleicons | exa | pexels | upload
+    url: str = ""
+    path: str                    # relative to job dir
+    width: int = 0
+    height: int = 0
+    kind: str = "photo"          # logo | photo | image
+    title: str = ""
+    credit: str = ""
+
+
+class Music(BaseModel):
+    enabled: bool = True
+    mood: str = ""
+    energy: str = "medium"       # low | medium | high
+    track: str | None = None     # file name inside music/
+    volume_db: float = -20.0     # music level under speech, after normalizing the track
+    offset: float = 0.0          # start position inside the track
+
+
 class EditPlan(BaseModel):
     version: int = 1
     ranges: list[Range] = Field(default_factory=list)
@@ -73,7 +127,7 @@ class EditPlan(BaseModel):
     captions: list[list[int]] = Field(default_factory=list)
     # Word ids that must stay in the same caption group (e.g. ["GTA", "6"]).
     keep_together: list[list[int]] = Field(default_factory=list)
-    # Filled in by later milestones (M3+): overlays, layouts per segment, music, hook text.
-    overlays: list[dict] = Field(default_factory=list)
-    music: dict | None = None
+    segments: list[Segment] = Field(default_factory=list)
+    overlays: list[Overlay] = Field(default_factory=list)
+    music: Music | None = None
     hook_text: str | None = None

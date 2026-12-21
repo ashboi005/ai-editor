@@ -73,7 +73,7 @@ def cmd_check(_a) -> int:
         line("ffmpeg", False, str(e))
     line("NVENC (h264_nvenc)", ff.nvenc_available(), "falls back to libx264 if missing")
     line("caption font", Path(s.captions.font_file).exists(), s.captions.font_file)
-    print("API keys (config/.env)")
+    print("API keys (.env in the project root)")
     for k in ["DEEPGRAM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "EXA_API_KEY", "PEXELS_API_KEY"]:
         line(f"key {k}", bool(secret(k)))
     print(f"LLM providers ready: {', '.join(llm.available()) or 'none'}")

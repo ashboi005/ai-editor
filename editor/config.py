@@ -1,4 +1,4 @@
-"""Settings (config/settings.toml) and secrets (config/.env)."""
+"""Settings (config/settings.toml) and secrets (.env in the project root)."""
 
 from __future__ import annotations
 
@@ -31,6 +31,9 @@ def _wrap(value: Any) -> Any:
 
 @lru_cache(maxsize=1)
 def settings() -> Section:
+    # Keys live in .env at the project root; config/.env is still read for older setups.
+    # Real environment variables always win (override=False).
+    load_dotenv(ROOT / ".env")
     load_dotenv(ROOT / "config" / ".env")
     with open(ROOT / "config" / "settings.toml", "rb") as f:
         return _wrap(tomllib.load(f))

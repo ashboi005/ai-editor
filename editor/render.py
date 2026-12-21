@@ -1,15 +1,32 @@
-"""Build one FFmpeg filter graph from the edit plan and render preview or final MP4."""
+"""Build one FFmpeg filter graph from the edit plan and render preview or final MP4.
+
+Graph shape:
+  talk clips ─┐
+  b-roll/stills┼─► per-piece layout (face / cutaway / split / bubble, zoom) ─► concat
+  mask PNGs ──┘                                                                │
+  image cards ─────────────────────────────► timed overlays ◄──────────────────┘
+                                                   │
+                                     ASS captions + hook ─► video out
+  talk audio (per piece, micro-fades) ─► concat ─► [music ducked under voice] ─► loudnorm
+"""
 
 from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from editor import ff
+from editor import cards, ff
 from editor.config import settings
 from editor.job import Job
-from editor.models import Clip, Range
+from editor.models import Asset, Clip, EditPlan, Range, Role, Word
+from editor.timeline import Piece, overlay_window, pieces, place_words, total
+
+SPLIT_TOP = 0.55        # share of the frame the screen gets in "split"
+BUBBLE_SIZE = 0.36      # bubble diameter as a share of frame width
+BUBBLE_BOTTOM = 0.05    # gap under the bubble as a share of frame height
+FADE_IN = 0.18
 
 
 def snap(ranges: list[Range], fps: int) -> list[Range]:
@@ -28,71 +45,236 @@ def _even(n: float) -> int:
     return max(2, int(n) // 2 * 2)
 
 
-def frame_filter(clip: Clip, W: int, H: int) -> str:
-    """Filter chain (no labels) that turns a clip into a W x H vertical frame."""
-    if clip.frame == "fitblur":
-        bw, bh = _even(W / 4), _even(H / 4)
-        return (
-            f"split=2[bg][fg];"
-            f"[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
-            f"gblur=sigma=10,scale={W}:{H},eq=brightness=-0.06[bgb];"
-            f"[fg]scale={W}:{H}:force_original_aspect_ratio=decrease[fgs];"
-            f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2"
-        )
-    return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+@dataclass
+class Graph:
+    inputs: list[str] = field(default_factory=list)
+    parts: list[str] = field(default_factory=list)
+    n_inputs: int = 0
+    n_labels: int = 0
+
+    def inp(self, *args: str) -> int:
+        self.inputs += list(args)
+        self.n_inputs += 1
+        return self.n_inputs - 1
+
+    def label(self, prefix: str) -> str:
+        self.n_labels += 1
+        return f"{prefix}{self.n_labels}"
+
+    def add(self, part: str) -> None:
+        self.parts.append(part)
 
 
-def build_graph(clips: list[Clip], ranges: list[Range], W: int, H: int, fps: int,
-                captions: str | None) -> tuple[list[str], str]:
-    by_id = {c.id: c for c in clips}
-    used: list[str] = []
-    for r in ranges:
-        if r.clip not in used:
-            used.append(r.clip)
-    counts = {cid: sum(1 for r in ranges if r.clip == cid) for cid in used}
-    fade = settings().clean.cut_fade
-
-    inputs, parts = [], []
-    for k, cid in enumerate(used):
-        clip = by_id[cid]
-        inputs += ["-i", clip.media]
-        n = counts[cid]
-        vouts = "".join(f"[s{k}v{j}]" for j in range(n))
-        aouts = "".join(f"[s{k}a{j}]" for j in range(n))
-        chain = frame_filter(clip, W, H)
-        # Prefix each internal label with the clip index so graphs for several clips don't collide.
-        chain = (chain.replace("[bg]", f"[bg{k}]").replace("[fg]", f"[fg{k}]")
-                 .replace("[bgb]", f"[bgb{k}]").replace("[fgs]", f"[fgs{k}]"))
-        parts.append(f"[{k}:v]{chain},setsar=1,fps={fps},format=yuv420p,split={n}{vouts}")
-        parts.append(f"[{k}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit={n}{aouts}")
-
-    seen = {cid: 0 for cid in used}
-    concat_in = []
-    for i, r in enumerate(ranges):
-        k = used.index(r.clip)
-        j = seen[r.clip]
-        seen[r.clip] += 1
-        d = r.duration
-        f = min(fade, d / 4)
-        parts.append(f"[s{k}v{j}]trim=start={r.start:.4f}:end={r.end:.4f},setpts=PTS-STARTPTS[v{i}]")
-        parts.append(
-            f"[s{k}a{j}]atrim=start={r.start:.4f}:end={r.end:.4f},asetpts=PTS-STARTPTS,"
-            f"afade=t=in:st=0:d={f:.3f},afade=t=out:st={d - f:.4f}:d={f:.3f}[a{i}]"
-        )
-        concat_in.append(f"[v{i}][a{i}]")
-    parts.append(f"{''.join(concat_in)}concat=n={len(ranges)}:v=1:a=1[vc][ac]")
-
-    lufs = settings().video.target_lufs
-    if captions:
-        parts.append(f"[vc]ass={captions}:fontsdir=fonts[vout]")
+def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: float = 1.0) -> str:
+    """Fit stream `src` into w x h. mode: fill (crop) | fitblur (letterbox over blur). Returns label."""
+    out = g.label("fr")
+    zw, zh = _even(w * zoom), _even(h * zoom)
+    if mode == "fitblur":
+        bg, fg, bgb, fgs = (g.label(x) for x in ("bg", "fg", "bgb", "fgs"))
+        bw, bh = _even(w / 4), _even(h / 4)
+        g.add(f"[{src}]split=2[{bg}][{fg}]")
+        g.add(f"[{bg}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+              f"gblur=sigma=10,scale={w}:{h},eq=brightness=-0.06[{bgb}]")
+        g.add(f"[{fg}]scale={zw}:{zh}:force_original_aspect_ratio=decrease,"
+              f"crop='min(iw,{w})':'min(ih,{h})'[{fgs}]")
+        g.add(f"[{bgb}][{fgs}]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
     else:
-        parts.append("[vc]null[vout]")
-    parts.append(f"[ac]loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000[aout]")
-    return inputs, ";\n".join(parts)
+        g.add(f"[{src}]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1[{out}]")
+    return out
 
 
-def render(job: Job, clips: list[Clip], ranges: list[Range], quality: str = "preview",
-           captions_file: str | None = "captions.ass", out_name: str | None = None) -> Path:
+def _media_mode(clip: Clip) -> str:
+    return "fitblur" if clip.role == Role.still or clip.landscape else "fill"
+
+
+def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], W: int, H: int,
+                fps: int, captions: str | None, assets: dict[str, Asset] | None = None,
+                music: tuple[Path, float] | None = None) -> Graph:
+    by_id = {c.id: c for c in clips}
+    assets = assets or {}
+    placed = place_words(words, plan.ranges)
+    ps = pieces(plan.ranges, plan.segments, placed, fps)
+    length = round(total(plan.ranges) * fps) / fps
+    fade = settings().clean.cut_fade
+    g = Graph()
+
+    def media_clip(p: Piece) -> Clip | None:
+        if p.seg is None or p.seg.layout == "face" or not p.seg.media:
+            return None
+        c = by_id.get(p.seg.media)
+        return c if c and c.media and (job.dir / c.media).exists() else None
+
+    layouts = []
+    for p in ps:
+        lay = p.seg.layout if p.seg else "face"
+        if lay != "face" and media_clip(p) is None:
+            lay = "face"  # missing media -> fall back instead of failing the render
+        layouts.append(lay)
+
+    # ---- talk clips: one input each, split per piece --------------------------------
+    talk_v: dict[int, str] = {}
+    talk_a: dict[int, str] = {}
+    used = list(dict.fromkeys(p.clip for p in ps))
+    for cid in used:
+        clip = by_id[cid]
+        idx = g.inp("-i", clip.media)
+        vp = [i for i, p in enumerate(ps) if p.clip == cid and layouts[i] != "cutaway"]
+        ap = [i for i, p in enumerate(ps) if p.clip == cid]
+        if vp:
+            labels = [g.label("tv") for _ in vp]
+            g.add(f"[{idx}:v]setsar=1,fps={fps},split={len(vp)}" + "".join(f"[{x}]" for x in labels))
+            talk_v.update(zip(vp, labels))
+        labels = [g.label("ta") for _ in ap]
+        g.add(f"[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit={len(ap)}"
+              + "".join(f"[{x}]" for x in labels))
+        talk_a.update(zip(ap, labels))
+
+    # ---- b-roll / stills: one input per segment (or per synced clip) -----------------
+    media_v: dict[int, str] = {}
+    groups: dict[str, list[int]] = {}
+    for i, p in enumerate(ps):
+        if layouts[i] == "face":
+            continue
+        c = media_clip(p)
+        synced = bool(p.seg.synced and c.sync_offset is not None and c.sync_to == p.clip)
+        key = f"sync:{c.id}" if synced else f"seg:{p.seg.id}"
+        groups.setdefault(key, []).append(i)
+    for key, idxs in groups.items():
+        first = ps[idxs[0]]
+        c = media_clip(first)
+        labels = [g.label("mv") for _ in idxs]
+        outs = "".join(f"[{x}]" for x in labels)
+        if key.startswith("sync:"):
+            idx = g.inp("-i", c.media)
+            g.add(f"[{idx}:v]setsar=1,fps={fps},split={len(idxs)}{outs}")
+            for i, lab in zip(idxs, labels):
+                p = ps[i]
+                s = max(0.0, p.src_start + c.sync_offset)
+                tl = g.label("mt")
+                g.add(f"[{lab}]trim=start={s:.4f}:duration={p.duration:.4f},setpts=PTS-STARTPTS,"
+                      f"tpad=stop_mode=clone:stop_duration={p.duration:.4f},"
+                      f"trim=duration={p.duration:.4f}[{tl}]")
+                media_v[i] = tl
+            continue
+        seg_len = ps[idxs[-1]].out_end - first.seg_out_start
+        if c.role == Role.still:
+            idx = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{seg_len + 0.2:.3f}", "-i", c.media)
+            g.add(f"[{idx}:v]setsar=1,format=yuv420p,split={len(idxs)}{outs}")
+        else:
+            start = max(0.0, min(first.seg.media_start, max(0.0, c.duration - 0.1)))
+            idx = g.inp("-ss", f"{start:.3f}", "-t", f"{seg_len + 0.5:.3f}", "-i", c.media)
+            g.add(f"[{idx}:v]setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration={seg_len:.3f},"
+                  f"split={len(idxs)}{outs}")
+        for i, lab in zip(idxs, labels):
+            p = ps[i]
+            rel = p.out_start - p.seg_out_start
+            tl = g.label("mt")
+            g.add(f"[{lab}]trim=start={rel:.4f}:duration={p.duration:.4f},setpts=PTS-STARTPTS[{tl}]")
+            media_v[i] = tl
+
+    # ---- compose each piece ----------------------------------------------------------
+    D = _even(W * BUBBLE_SIZE)
+    cards_dir = job.dir / "cards"
+    concat_in = []
+    for i, p in enumerate(ps):
+        lay = layouts[i]
+        zoom = max(1.0, min(1.4, p.seg.zoom)) if p.seg else 1.0
+        talk = by_id[p.clip]
+        tv = None
+        if i in talk_v:
+            tv = g.label("tt")
+            g.add(f"[{talk_v[i]}]trim=start={p.src_start:.4f}:duration={p.duration:.4f},"
+                  f"setpts=PTS-STARTPTS[{tv}]")
+        if lay == "face":
+            v = frame(g, tv, W, H, talk.frame, zoom)
+        elif lay == "cutaway":
+            v = frame(g, media_v[i], W, H, _media_mode(media_clip(p)), zoom)
+        elif lay == "split":
+            ht = _even(H * SPLIT_TOP)
+            top = frame(g, media_v[i], W, ht, "fitblur", zoom)
+            bot = frame(g, tv, W, H - ht, "fill")
+            v = g.label("sp")
+            g.add(f"[{top}][{bot}]vstack=inputs=2[{v}]")
+        else:  # bubble
+            bg = frame(g, media_v[i], W, H, "fitblur", zoom)
+            face = frame(g, tv, D, D, "fill")
+            mask_png = cards.circle_mask(D, cards_dir / f"mask_{D}.png")
+            ring_png = cards.ring(D, max(3, D // 60), cards_dir / f"ring_{D}.png")
+            mi = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{p.duration + 0.1:.3f}", "-i",
+                       mask_png.relative_to(job.dir).as_posix())
+            ri = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{p.duration + 0.1:.3f}", "-i",
+                       ring_png.relative_to(job.dir).as_posix())
+            fa, fr, v = g.label("fa"), g.label("fr"), g.label("bu")
+            x, y = W - D - _even(W * 0.05), H - D - _even(H * BUBBLE_BOTTOM)
+            g.add(f"[{face}]format=yuva420p[{fa}x];[{mi}:v]format=gray,scale={D}:{D}[{fa}m];"
+                  f"[{fa}x][{fa}m]alphamerge[{fa}]")
+            g.add(f"[{bg}][{fa}]overlay={x}:{y}:shortest=1[{fr}]")
+            g.add(f"[{fr}][{ri}:v]overlay={x}:{y}:shortest=1[{v}]")
+        pv = g.label("pv")
+        g.add(f"[{v}]setsar=1,fps={fps},format=yuv420p,trim=duration={p.duration:.4f}[{pv}]")
+
+        d = p.duration
+        f = min(fade, d / 4)
+        pa = g.label("pa")
+        g.add(f"[{talk_a[i]}]atrim=start={p.src_start:.4f}:duration={d:.4f},asetpts=PTS-STARTPTS,"
+              f"afade=t=in:st=0:d={f:.3f},afade=t=out:st={d - f:.4f}:d={f:.3f}[{pa}]")
+        concat_in.append(f"[{pv}][{pa}]")
+    g.add(f"{''.join(concat_in)}concat=n={len(ps)}:v=1:a=1[vc][ac]")
+
+    # ---- image cards -----------------------------------------------------------------
+    cur = "vc"
+    scale = W / settings().video.width
+    hook_until = settings().captions.hook_seconds if plan.hook_text else 0.0
+    for ov in plan.overlays:
+        a = assets.get(ov.asset or "")
+        win = overlay_window(ov, placed, length)
+        if a is None or win is None or not (job.dir / a.path).exists():
+            continue
+        start, end = win
+        card = cards_dir / f"card_{ov.id}_{a.id}.png"
+        if not card.exists():
+            cards.make_card(job.dir / a.path, card, a.kind)
+        ci = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{length:.3f}", "-i",
+                   card.relative_to(job.dir).as_posix())
+        lab, nxt = g.label("ov"), g.label("vo")
+        out_fade = max(start, end - FADE_IN)
+        g.add(f"[{ci}:v]format=rgba,scale=iw*{scale:.4f}:-1,"
+              f"fade=t=in:st={start:.3f}:d={FADE_IN}:alpha=1,"
+              f"fade=t=out:st={out_fade:.3f}:d={FADE_IN}:alpha=1[{lab}]")
+        top = ov.position == "top" and start >= hook_until
+        y = f"{int(H * 0.10)}" if top else "main_h*0.40-overlay_h/2"
+        g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={y}:"
+              f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass[{nxt}]")
+        cur = nxt
+
+    if captions:
+        g.add(f"[{cur}]ass={captions}:fontsdir=fonts,format=yuv420p[vout]")
+    else:
+        g.add(f"[{cur}]format=yuv420p[vout]")
+
+    # ---- audio: voice + ducked music ---------------------------------------------------
+    lufs = settings().video.target_lufs
+    voice = "ac"
+    if music and plan.music and plan.music.enabled:
+        path, track_lufs = music
+        mi = g.inp("-stream_loop", "-1", "-ss", f"{max(0.0, plan.music.offset):.3f}",
+                   "-t", f"{length:.3f}", "-i", path.as_posix())
+        gain = (lufs - track_lufs) + plan.music.volume_db
+        fade_out = max(0.0, length - 1.5)
+        g.add(f"[{mi}:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={gain:.2f}dB,"
+              f"afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.3f}:d=1.5[mus]")
+        g.add("[ac]asplit=2[vo1][vo2]")
+        g.add("[mus][vo1]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=350[duck]")
+        g.add("[vo2][duck]amix=inputs=2:duration=first:normalize=0[mix]")
+        voice = "mix"
+    g.add(f"[{voice}]atrim=duration={length:.4f},loudnorm=I={lufs}:TP=-1.5:LRA=11,"
+          f"aresample=48000,atrim=duration={length:.4f}[aout]")
+    return g
+
+
+def render(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], quality: str = "preview",
+           captions_file: str | None = "captions.ass", out_name: str | None = None,
+           assets: dict[str, Asset] | None = None, music: tuple[Path, float] | None = None) -> Path:
     v = settings().video
     W, H = (v.preview_width, v.preview_height) if quality == "preview" else (v.width, v.height)
 
@@ -102,9 +284,9 @@ def render(job: Job, clips: list[Clip], ranges: list[Range], quality: str = "pre
     if font_src.exists() and not (fonts / font_src.name).exists():
         shutil.copy2(font_src, fonts / font_src.name)
 
-    inputs, graph = build_graph(clips, ranges, W, H, v.fps, captions_file)
+    g = build_graph(job, clips, plan, words, W, H, v.fps, captions_file, assets, music)
     graph_file = job.file(f"graph_{quality}.txt")
-    graph_file.write_text(graph, encoding="utf-8")
+    graph_file.write_text(";\n".join(g.parts), encoding="utf-8")
 
     out_dir = job.dir / "out"
     out_dir.mkdir(exist_ok=True)
@@ -112,11 +294,11 @@ def render(job: Job, clips: list[Clip], ranges: list[Range], quality: str = "pre
     # Write under a hidden temp name and rename when complete, so nothing (the web UI,
     # a download) can ever pick up a half-written file.
     tmp = out_dir / f".tmp_{out.name}"
-    args = [*inputs, "-/filter_complex", graph_file.name, "-map", "[vout]", "-map", "[aout]",
+    args = [*g.inputs, "-/filter_complex", graph_file.name, "-map", "[vout]", "-map", "[aout]",
             *ff.video_encoder_args(quality), "-r", str(v.fps),
             "-c:a", "aac", "-b:a", v.audio_bitrate, "-movflags", "+faststart",
             tmp.relative_to(job.dir).as_posix()]
-    # Run inside the job folder so the ass= filter can use a plain relative path
+    # Run inside the job folder so filters can use plain relative paths
     # (Windows drive letters need painful escaping inside filter graphs).
     try:
         ff.run(args, cwd=job.dir)

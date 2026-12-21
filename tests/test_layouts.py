@@ -1,0 +1,117 @@
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from editor import music as music_mod
+from editor.job import Job
+from editor.models import Asset, EditPlan, Music, Overlay, Range, Role, Segment, Word
+from editor.pipeline import process, render_job
+from editor.timeline import pieces, place_words
+from tests.conftest import FIXTURE
+
+
+def mk_words(n, clip="c1", step=0.5):
+    return [Word(id=i, clip=clip, text=f"w{i}", start=i * step + 0.05, end=i * step + 0.4) for i in range(n)]
+
+
+def test_pieces_split_at_ranges_and_segments():
+    words = mk_words(10)
+    ranges = [Range(clip="c1", start=0.0, end=2.5), Range(clip="c1", start=3.0, end=5.0)]
+    placed = place_words(words, ranges)
+    segs = [Segment(id="s1", from_word=2, to_word=3, layout="cutaway", media="c9")]
+    ps = pieces(ranges, segs, placed, 30)
+    # Contiguous, frame-aligned, covering the whole timeline.
+    assert ps[0].out_start == 0
+    for a, b in zip(ps, ps[1:]):
+        assert abs(a.out_end - b.out_start) < 1e-9
+    assert abs(ps[-1].out_end - 4.5) < 1e-9
+    assert [p.seg.id if p.seg else None for p in ps] == [None, "s1", None, None]
+    # Second range starts a new piece at output 2.5 with source 3.0.
+    p = next(p for p in ps if abs(p.out_start - 2.5) < 1e-9)
+    assert abs(p.src_start - 3.0) < 1e-9
+
+
+def test_overlapping_segments_are_trimmed():
+    words = mk_words(10)
+    ranges = [Range(clip="c1", start=0.0, end=5.0)]
+    placed = place_words(words, ranges)
+    segs = [Segment(id="a", from_word=1, to_word=5, layout="cutaway", media="x"),
+            Segment(id="b", from_word=4, to_word=7, layout="split", media="x")]
+    ps = pieces(ranges, segs, placed, 30)
+    ids = [p.seg.id if p.seg else None for p in ps]
+    assert ids == [None, "a", "b", None]
+
+
+def test_cut_segment_words_are_ignored():
+    words = mk_words(6)
+    for w in words[2:4]:
+        w.cut = True
+    ranges = [Range(clip="c1", start=0.0, end=0.9), Range(clip="c1", start=2.0, end=3.0)]
+    placed = place_words(words, ranges)
+    ps = pieces(ranges, [Segment(id="s", from_word=2, to_word=3, layout="cutaway", media="x")], placed, 30)
+    assert all(p.seg is None for p in ps)
+
+
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration,width,height",
+                          "-of", "json", str(path)], capture_output=True, text=True, check=True)
+    return {s["codec_type"]: s for s in json.loads(out.stdout)["streams"]}
+
+
+@pytest.fixture
+def job_with_media(tmp_path, monkeypatch, media):
+    monkeypatch.setenv("EDITOR_JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path / "music"))
+    job = Job.create("layouts")
+    process(job, [media["talk1"], media["talk2"], media["broll"], media["still"]],
+            fixture=FIXTURE, use_llm=False, roles={media["broll"].name: Role.broll})
+    return job
+
+
+def test_render_every_layout_with_card_and_music(job_with_media, media, tmp_path):
+    job = job_with_media
+    clips = {c["id"]: c for c in json.loads(job.file("clips.json").read_text())}
+    assert clips["c3"]["role"] == "broll" and clips["c4"]["role"] == "still"
+
+    # Asset + music library
+    (job.dir / "assets").mkdir()
+    shutil.copy(media["logo"], job.dir / "assets" / "a1.png")
+    job.save("assets.json", [Asset(id="a1", overlay="o1", source="upload", path="assets/a1.png",
+                                   width=400, height=400, kind="logo")])
+    shutil.copy(media["song"], music_mod.music_dir() / "song.mp3")
+    music_mod.save_manifest([music_mod.Track(file="song.mp3", mood="chill", lufs=-20.0, duration=30)])
+
+    plan = job.load("plan.json", EditPlan)
+    plan.segments = [
+        Segment(id="s1", from_word=3, to_word=5, layout="cutaway", media="c4"),
+        Segment(id="s2", from_word=10, to_word=13, layout="split", media="c3", media_start=1.0),
+        Segment(id="s3", from_word=16, to_word=17, layout="face", zoom=1.15),
+        Segment(id="s4", from_word=23, to_word=26, layout="bubble", media="c3"),
+    ]
+    plan.overlays = [Overlay(id="o1", at_word=18, until_word=19, kind="logo", asset="a1",
+                             candidates=["a1"], position="center")]
+    plan.music = Music(track="song.mp3", mood="chill")
+    plan.hook_text = "Layouts test"
+    job.save("plan.json", plan)
+
+    out = render_job(job, "preview")
+    info = probe(out)
+    total = sum(r.duration for r in plan.ranges)
+    assert abs(float(info["video"]["duration"]) - total) < 0.05
+    assert abs(float(info["audio"]["duration"]) - total) < 0.08
+    assert (info["video"]["width"], info["video"]["height"]) == (540, 960)
+    graph = (job.dir / "graph_preview.txt").read_text()
+    for needle in ("vstack", "alphamerge", "sidechaincompress", "enable='between", "ass=captions.ass"):
+        assert needle in graph
+    assert any((job.dir / "cards").glob("card_o1_a1.png"))
+
+
+def test_missing_media_falls_back_to_face(job_with_media):
+    job = job_with_media
+    plan = job.load("plan.json", EditPlan)
+    plan.segments = [Segment(id="s1", from_word=3, to_word=5, layout="cutaway", media="c99")]
+    job.save("plan.json", plan)
+    out = render_job(job, "preview")
+    assert out.exists()

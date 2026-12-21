@@ -8,7 +8,7 @@ Auto-edits Hinglish tech/gaming Shorts: cuts fillers, retakes and silences, burn
 
 ```bash
 uv sync
-copy config\.env.example config\.env   # then paste your keys
+copy .env.example .env   # then paste your keys (see comments inside)
 uv run python -m editor check
 ```
 

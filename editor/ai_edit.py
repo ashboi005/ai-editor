@@ -129,7 +129,7 @@ def ai_edit(job: Job, prompt: str) -> dict:
     if not prompt:
         raise EditError("Type what you want changed.")
     if not llm.available():
-        raise EditError("No LLM API key configured (add GROQ_API_KEY or GEMINI_API_KEY to config/.env).")
+        raise EditError("No LLM API key configured (add GROQ_API_KEY or GEMINI_API_KEY to .env).")
     clips, words = _load(job)
     data, provider = llm.complete_json(SYSTEM, f"{_context(job)}\n\nRequest: {prompt}", SCHEMA, "edit_ops")
     ops, notes = validate(data.get("ops", []), {w.id for w in words}, {c.id for c in clips})

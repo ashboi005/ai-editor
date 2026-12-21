@@ -8,12 +8,12 @@ from collections import Counter
 from pathlib import Path
 
 from editor import captions as cap
-from editor import llm, polish
+from editor import llm, music, polish
 from editor.clean import clean, kept_ranges
 from editor.config import settings
 from editor.ingest import ingest
 from editor.job import Job
-from editor.models import Clip, EditPlan, Role, Word
+from editor.models import Asset, Clip, EditPlan, Role, Word
 from editor.render import render, snap
 from editor.timeline import place_words, total
 from editor.transcribe import transcribe
@@ -33,6 +33,7 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
         ranges=ranges,
         captions=cap.group(placed, kt),
         keep_together=kt,
+        segments=prev.segments if prev else [],
         overlays=prev.overlays if prev else [],
         music=prev.music if prev else None,
         hook_text=prev.hook_text if prev else None,
@@ -41,11 +42,18 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
     return plan
 
 
+def load_assets(job: Job) -> dict[str, Asset]:
+    if not job.has("assets.json"):
+        return {}
+    return {a.id: a for a in job.load("assets.json", list[Asset])}
+
+
 def render_job(job: Job, quality: str = "preview") -> Path:
     with job.lock:
         clips = job.load("clips.json", list[Clip])
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)
+        assets = load_assets(job)
         placed = place_words(words, plan.ranges)
         length = total(plan.ranges)
         if not plan.ranges:
@@ -55,7 +63,8 @@ def render_job(job: Job, quality: str = "preview") -> Path:
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
     name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
-    out = render(job, clips, plan.ranges, quality, out_name=name)
+    out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
+                 music=music.resolve(plan.music))
     job.set_status("ready", message=f"{quality} rendered",
                    **{f"{quality}_version": plan.version, f"{quality}_file": name})
     for old in (job.dir / "out").glob(f"{quality}*.mp4"):

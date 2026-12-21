@@ -1,7 +1,6 @@
 """End-to-end API test: real FFmpeg renders on tiny synthetic clips, fixture transcript, no network."""
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,25 +9,12 @@ from fastapi.testclient import TestClient
 from editor import llm
 from editor.web.app import create_app
 from editor.worker import Worker
-
-FIXTURE = Path(__file__).parent / "fixtures" / "sample_words.json"
-
-
-def make_clip(path: Path, size: str, secs: int, freq: int) -> Path:
-    subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-         "-f", "lavfi", "-i", f"testsrc=size={size}:rate=30:duration={secs}",
-         "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={secs},volume=0.5",
-         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(path)],
-        check=True)
-    return path
+from tests.conftest import FIXTURE
 
 
-@pytest.fixture(scope="module")
-def clips(tmp_path_factory):
-    d = tmp_path_factory.mktemp("media")
-    return (make_clip(d / "take1.mp4", "360x640", 12, 440),
-            make_clip(d / "take2.mp4", "640x360", 8, 660))
+@pytest.fixture
+def clips(media):
+    return (media["talk1"], media["talk2"])
 
 
 @pytest.fixture

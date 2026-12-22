@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from editor.config import settings
+from editor.roman import romanize
 from editor.timeline import Placed
 
 
@@ -95,7 +96,7 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if hook and hook.strip():
-        hook_text = _escape(hook.strip().upper() if c.uppercase else hook.strip())
+        hook_text = _escape(romanize(hook.strip()).upper() if c.uppercase else romanize(hook.strip()))
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(min(c.hook_seconds, total))},Hook,,0,0,0,,"
                      f"{{\\fad(150,250)}}{hook_text}")
 

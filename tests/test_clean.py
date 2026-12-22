@@ -129,3 +129,52 @@ def test_caption_fix_never_changes_a_number():
     ws = _ws("PlayStation six aa raha")
     assert aligned_displays(ws, [{"id": 1, "text": "6"}]) == {1: "6"}
     assert 1 not in aligned_displays(ws, [{"id": 1, "text": "5"}])
+
+
+def cut_text(words):
+    return " ".join(w.text for w in words if w.cut)
+
+
+def test_spoken_cancel_discards_the_attempt_before_it():
+    # From a real recording: the retake cue is a sentence of its own.
+    ws = _ws("Bas itna hi tha. Hopefully, yeh teen clips unhe record karni hain with retakes. "
+             "Cancel wapas karenge. So I have recorded these two clips with retakes")
+    clean(ws)
+    assert cut_text(ws) == ("Hopefully, yeh teen clips unhe record karni hain with retakes. "
+                            "Cancel wapas karenge.")
+
+
+def test_cancel_cue_without_punctuation_is_still_found():
+    ws = _ws("Toh dekho. yeh teen clips record karni hain cancel wapas karenge So I have two clips here")
+    clean(ws)
+    assert cut_text(ws) == "yeh teen clips record karni hain cancel wapas karenge"
+
+
+def test_cancel_as_normal_content_stays():
+    for line in ("Netflix ka subscription cancel karo aur paise bachao.",
+                 "Order cancel karke wapas paise le lo.",
+                 "Sony ne yeh game cancel kar diya hai. Ab kya hoga."):
+        ws = _ws(line)
+        clean(ws)
+        assert not any(w.cut for w in ws), line
+
+
+def test_chatter_after_a_cue_and_stutter():
+    ws = _ws("So this is how retake... Sorry. It's ok. So this is my setup here")
+    clean(ws)
+    assert kept_text(ws) == "So this is my setup here"
+    ws = _ws("and especially especially editing", gap=0.4)
+    clean(ws)
+    assert kept_text(ws) == "and especially editing"
+    ws = _ws("sab log alag alag phone lete hain")
+    clean(ws)
+    assert not any(w.cut for w in ws)
+
+
+def test_you_know_is_kept_in_a_real_sentence():
+    ws = _ws("if you know what you're doing")
+    clean(ws)
+    assert not any(w.cut for w in ws)
+    ws = _ws("it was you know really fast")
+    clean(ws)
+    assert kept_text(ws) == "it was really fast"

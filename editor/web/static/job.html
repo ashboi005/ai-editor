@@ -14,6 +14,7 @@
     <span class="grow"></span>
     <span id="disk" class="muted"></span>
     <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button id="bredo" title="Make the whole edit again from your original clips with the current rules. Undo brings this version back.">↻ Redo edit</button>
     <button id="rprev" title="Render a new 540p preview">Render preview</button>
     <button id="rfinal" class="primary" title="Render full 1080×1920">Render final</button>
     <a id="dl" class="button" hidden>⬇ Download</a>
@@ -97,27 +98,27 @@
           <button id="bedit" disabled>Edit caption (E)</button>
         </div>
         <div id="selbar2" class="selbar sel2" hidden>
-          <span class="grp">
+          <span class="grp"><b class="glabel" title="What fills the frame while you say these words">Screen shows</b>
             <select id="lay" title="Layout while these words are spoken">
-              <option value="cutaway">Full-screen media</option>
-              <option value="split">Split (media top)</option>
-              <option value="bubble">Media + face bubble</option>
-              <option value="face">Just me (reset)</option>
+              <option value="cutaway">My screenshot / recording, full screen</option>
+              <option value="split">Screenshot on top, me below</option>
+              <option value="bubble">Screenshot full screen, me in a circle</option>
+              <option value="face">Just me (normal)</option>
             </select>
             <select id="laymedia" title="Which screenshot / recording to show"></select>
-            <button id="blay">Apply layout</button>
-            <button id="bzoom" title="Punch-in zoom on these words">Zoom in</button>
+            <button id="blay">Apply</button>
+            <button id="bzoom" title="Moves the camera slightly closer to your face on these words, for emphasis">Zoom in on me</button>
           </span>
-          <span class="grp">
+          <span class="grp"><b class="glabel" title="A small picture that pops up while you say these words">Pop-up image</b>
             <select id="ovkind" title="Kind of image card">
-              <option value="logo">Logo</option>
-              <option value="photo">Photo (web)</option>
+              <option value="logo">Logo (one or more)</option>
+              <option value="photo">Photo from the web</option>
               <option value="image">My screenshot</option>
               <option value="file">Image from my computer</option>
             </select>
-            <input id="ovq" placeholder="e.g. PlayStation, RTX 5090 card">
+            <input id="ovq" placeholder="e.g. OpenAI, Claude, Gemini">
             <select id="ovmedia" hidden></select>
-            <a id="ovfind" class="button" target="_blank" rel="noopener noreferrer" title="Search Google Images in a new tab, then copy an image and press Ctrl+V here">Find ↗</a>
+            <a id="ovfind" class="button" target="_blank" rel="noopener noreferrer" title="Search Google Images in a new tab, then copy an image and press Ctrl+V here">Find it myself ↗</a>
             <button id="bov">Add image</button>
             <input type="file" id="ovfile" accept="image/*" hidden>
           </span>

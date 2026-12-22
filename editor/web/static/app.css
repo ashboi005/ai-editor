@@ -198,3 +198,5 @@ h3 .hint { font-weight: 400; font-size: 11px; margin-left: 6px; }
 .track { display: grid; grid-template-columns: 1fr 120px 90px auto; gap: 6px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .track .tname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track audio { grid-column: 1 / -1; width: 100%; height: 30px; }
+
+.glabel { font-size: 12px; opacity: .75; white-space: nowrap; }

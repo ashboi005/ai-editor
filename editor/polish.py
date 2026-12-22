@@ -44,14 +44,14 @@ Each input line is: id<TAB>word<TAB>flag. Flags: KEEP, CUT:<reason> (already rem
 
 Return JSON with:
 - display: ONLY words whose caption text should change. Rules:
-  * Write Hindi words (including any Devanagari) in casual Roman Hinglish as Indian creators type it: "yeh", "kaafi", "hai", "nahi", "bahut", "accha".
+  * Hindi words are already in Roman letters. Only fix ones spelled unlike how Indian creators type them: "yeh", "kaafi", "hai", "nahi", "bahut", "accha".
   * Fix casing/spelling of brands, products, games and tech terms (use the glossary). Example: "rtx" -> "RTX", "ps five" -> "PS" "5".
-  * Keep punctuation minimal. Never translate Hindi to English.
+  * Roman letters only, never Devanagari. Keep punctuation minimal. Never translate Hindi to English.
   * Never change WHAT was said, only how it is written: numbers stay the same number ("six" -> "6", never "5"), names stay the same name. The glossary is for spelling, not for guessing.
   * One output text per input word id, describing THAT id only. Never shift text to neighbouring ids.
     If one id holds several merged words ("Aajhumbate"), put all of them in that one id: "aaj hum baat".
     If a term spans ids ("ps", "five"), give each id its own part ("PS", "5").
-- cut: ids to remove. ONLY (a) MAYBE:retake words that are an abandoned attempt of a later line, and (b) pure filler uses of "matlab", "toh", "basically", "like", "na", "haan", "so", "actually", "yaar" (only when they add nothing). Never cut a word because it looks misspelled or garbled - it is real speech the transcriber misheard: fix its display text instead (e.g. "Humbet" -> "hum baat", "ISCA" -> "iska").
+- cut: ids to remove. ONLY (a) MAYBE:retake / MAYBE:cue words that are an abandoned attempt of a later line or talk about redoing the take, and (b) pure filler uses of "matlab", "toh", "basically", "like", "na", "haan", "so", "actually", "yaar" (only when they add nothing). Never cut a word because it looks misspelled or garbled - it is real speech the transcriber misheard: fix its display text instead (e.g. "Humbet" -> "hum baat", "ISCA" -> "iska").
 - restore: ids flagged CUT that clearly should stay (rare; only for obvious rule mistakes).
 - keep_together: groups of consecutive ids that form one term and must stay on the same caption (e.g. ["GTA","6"], ["Steam","Deck"]).
 

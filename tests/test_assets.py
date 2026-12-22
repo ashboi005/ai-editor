@@ -182,3 +182,27 @@ def test_transcript_retry_without_keyterms():
     calls.clear()
     _robust(lambda a, kt: calls.append(kt) or [{"text": "w", "start": 19, "end": 19.5}], Path("a.flac"), 20.0, ["x"])
     assert len(calls) == 1  # full coverage -> no retry
+
+
+def test_several_logos_in_one_card(job, monkeypatch):
+    def h(request):
+        ok = any(request.url.path.endswith(s) for s in ("/openai.svg", "/claude-color.svg", "/gemini-color.svg"))
+        return httpx.Response(200, content=SVG, headers={"content-type": "image/svg+xml"}) if ok else httpx.Response(404)
+    monkeypatch.setattr(assets, "client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
+    ov = Overlay(id="o1", at_word=1, until_word=2, kind="logo", query="OpenAI, Claude, Gemini, Nosuchbrand")
+    new = assets.fetch(job, ov)
+    assert [a.kind for a in new] == ["logos", "logo", "logo", "logo"]
+    assert new[0].title == "OpenAI + Claude + Gemini" and new[0].width == 3 * 190 + 2 * 50
+    from editor import cards
+    card = Image.open(cards.make_card(job.dir / new[0].path, job.dir / "c.png", "logos"))
+    assert 700 < card.width < 1000 and card.height < 400
+
+
+def test_generic_ai_gets_several_logos_but_named_brand_does_not():
+    f = plan.generic_ai
+    assert f("OpenAI", ["best", "AI", "tools"], ["AI", "tools"]) == assets.GENERIC_AI
+    assert f("AI", ["AI"], ["AI"]) == assets.GENERIC_AI
+    assert f("OpenAI", ["Open", "AI", "ka"], ["AI"]) == "OpenAI"
+    assert f("ChatGPT", ["ChatGPT", "best", "AI"], ["AI"]) == "ChatGPT"
+    assert f("Groq", ["GROQ", "wala"], ["GROQ"]) == "Groq"
+    assert f("PlayStation", ["AI"], ["AI"]) == "PlayStation"

@@ -61,9 +61,9 @@ Picture:
 - zoom: punch-in on the speaker. ids = [first, last], text = zoom factor like "1.15" (1.05-1.3).
 - remove_layout: target = layout id (s1, s2...).
 Image cards (small pictures that pop up):
-- add_image: ids = [first, last word id while it shows], target = "logo" (brand logo, text = brand name only) or "photo" (text = specific image search like "PS6 console render") or a screenshot clip id (text = "").
+- add_image: ids = [first, last word id while it shows], target = "logo" (brand logo, text = brand name only; several logos in one card: comma-separated, "OpenAI, Claude, Gemini") or "photo" (text = specific image search like "PS6 console render") or a screenshot clip id (text = "").
 - swap_image: show the next already-found option. target = overlay id (o1, o2...).
-- search_image: find different images. target = overlay id, text = new search query.
+- search_image: find different images. target = overlay id, text = new search query (for a logo card, comma-separated names show several logos).
 - remove_image: target = overlay id.
 Music:
 - music: text = a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on".
@@ -72,6 +72,7 @@ Music:
 
 Transcript lines are: id<TAB>[clip]<TAB>t=<output seconds or CUT><TAB>caption text. Output seconds are positions in the current edit ("first 5 seconds" = kept words with t < 5).
 
+Write all caption and hook text in Roman letters, never Devanagari.
 Fields that don't apply to an op: ids = [], text = "", target = "".
 Keep edits minimal and precise; never touch things the user didn't ask about.
 reply: one short sentence telling the user what you changed (same language style they used)."""

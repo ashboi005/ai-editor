@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import time
 
 import httpx
 
@@ -53,6 +55,12 @@ def complete_json(system: str, user: str, schema: dict, name: str) -> tuple[dict
         try:
             r = httpx.post(f"{p.base_url}/chat/completions", json=body, headers=headers,
                            timeout=cfg.timeout)
+            wait = _retry_after(r)
+            if wait:
+                log.info("%s per-minute limit reached, retrying in %.0fs", prov, wait)
+                time.sleep(wait)
+                r = httpx.post(f"{p.base_url}/chat/completions", json=body, headers=headers,
+                               timeout=cfg.timeout)
             if r.status_code != 200:
                 raise LLMUnavailable(f"HTTP {r.status_code}: {r.text[:300]}")
             content = r.json()["choices"][0]["message"]["content"]
@@ -64,6 +72,15 @@ def complete_json(system: str, user: str, schema: dict, name: str) -> tuple[dict
             errors.append(f"{prov}: {e}")
     raise LLMUnavailable("No LLM provider succeeded" + (":\n  " + "\n  ".join(errors) if errors
                                                          else " (no API keys configured)"))
+
+
+def _retry_after(r: httpx.Response) -> float:
+    """Seconds to wait if this is a short per-minute limit (0 = don't retry, use the next provider)."""
+    if r.status_code != 429:
+        return 0.0
+    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", r.text)
+    s = (int(m.group(1) or 0) * 60 + float(m.group(2)) + 1.0) if m else 0.0
+    return s if s <= 30 else 0.0
 
 
 def _check_required(data: dict, schema: dict) -> None:

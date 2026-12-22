@@ -21,6 +21,21 @@ CUES = ["cut", "cut cut", "sorry", "ek baar phir", "phir se", "once again", "one
 SPLIT_CUES = {"sorry", "cut"}
 MAYBE_MAX_WORDS = 10
 
+# Speaking about the take itself: "cancel, wapas karenge", "phir se karte hain", "let me redo that".
+# A phrase made up only of REDO_WORDS with at least one strong cue discards the attempt before it.
+REDO_STRONG = {"cancel", "retake", "redo", "restart", "dobara", "dubara", "wapas", "vapas", "wapis", "vapis"}
+REDO_VERBS = {"karenge", "karte", "karta", "karti", "karo", "karna", "karunga", "karungi", "lete", "leta",
+              "lenge", "bolta", "bolti", "bolte", "hai", "hain", "hoon", "hun", "hu"}
+REDO_WORDS = REDO_STRONG | REDO_VERBS | set(
+    "phir fir se again sorry ok okay let lets me ill i do it this that yeh ye ek baar bar nahi no ruko wait "
+    "cut take over start one more time once main mein abhi and toh to chalo oops galat ho gaya from the top".split())
+REDO_MAX_WORDS = 8
+ATTEMPT_MAX_WORDS = 40
+# Small talk right after a cue, before the new take: "sorry. It's ok."
+CHATTER = set("its it is ok okay all right haan han accha achha theek thik hai chalo one sec second wait "
+              "no problem fine".split())
+STUTTER_GAP = 0.25
+
 
 def norm(text: str) -> str:
     """Lowercase and strip punctuation, keeping letters of any script (Devanagari included)."""
@@ -40,6 +55,10 @@ class Phrase:
         return " ".join(self.tokens)
 
 
+YOU_KNOW_BEFORE = {"if", "do", "did", "what", "when", "as", "that", "should", "how", "because"}
+YOU_KNOW_AFTER = {"what", "how", "that", "who", "why", "where", "the", "about"}
+
+
 def mark_fillers(words: list[Word], fillers: list[str]) -> None:
     singles = {f for f in fillers if " " not in f}
     multis = [f.split() for f in fillers if " " in f]
@@ -50,6 +69,9 @@ def mark_fillers(words: list[Word], fillers: list[str]) -> None:
     for seq in multis:
         n = len(seq)
         for i in range(len(toks) - n + 1):
+            if seq == ["you", "know"] and (
+                    (i and toks[i - 1] in YOU_KNOW_BEFORE) or (i + n < len(toks) and toks[i + n] in YOU_KNOW_AFTER)):
+                continue  # "if you know what you're doing" is a real sentence
             if toks[i:i + n] == seq and all(words[j].clip == words[i].clip for j in range(i, i + n)):
                 for j in range(i, i + n):
                     _cut(words[j], "filler")
@@ -60,12 +82,13 @@ def split_phrases(words: list[Word], pause: float) -> list[Phrase]:
     phrases: list[Phrase] = []
     cur: list[Word] = []
     prev: Word | None = None
+    edges = redo_edges(words)
     for w in words:
         if w.cut:
             continue
         if cur and prev is not None and (
             w.clip != prev.clip or w.start - prev.end > pause or SENTENCE_END.search(prev.text.strip())
-            or _cue_edge(prev, w)
+            or _cue_edge(prev, w) or w.id in edges
         ):
             phrases.append(Phrase(cur))
             cur = []
@@ -87,6 +110,82 @@ def _cue_edge(prev: Word, w: Word) -> bool:
     if norm(prev.text) in SPLIT_CUES and (_marked(prev) or w.start - prev.end > 0.25):
         return True
     return False
+
+
+def redo_edges(words: list[Word]) -> set[int]:
+    """Word ids where a phrase must start, so an unpunctuated "... clips cancel wapas karenge so
+    ..." is still split around the cue. Needs two strong cues in a row: one alone ("order
+    cancel karo") is normal speech."""
+    ws = [w for w in words if not w.cut and norm(w.text)]
+    toks = [norm(w.text) for w in ws]
+    strong = [t in REDO_STRONG or (t in ("phir", "fir") and toks[i + 1:i + 2] == ["se"])
+              for i, t in enumerate(toks)]
+    out: set[int] = set()
+    i = 0
+    while i < len(ws):
+        if not strong[i]:
+            i += 1
+            continue
+        j = last = i
+        while j + 1 < len(ws) and toks[j + 1] in REDO_WORDS and ws[j + 1].clip == ws[i].clip and j - i < REDO_MAX_WORDS:
+            j += 1
+            if strong[j]:
+                last = j
+        if last > i:
+            end = last + (1 if toks[last] in ("phir", "fir") else 0)
+            while end + 1 < len(ws) and toks[end + 1] in REDO_VERBS:
+                end += 1
+            out.add(ws[i].id)
+            if end + 1 < len(ws):
+                out.add(ws[end + 1].id)
+            i = end + 1
+        else:
+            i += 1
+    return out
+
+
+def is_redo(p: Phrase) -> bool:
+    """The whole phrase is about redoing the take."""
+    t = p.tokens
+    if not t or len(t) > REDO_MAX_WORDS or any(x not in REDO_WORDS for x in t):
+        return False
+    return any(x in REDO_STRONG for x in t) or any(
+        a in ("phir", "fir") and b == "se" for a, b in zip(t, t[1:]))
+
+
+def discard_attempt(phrases: list[Phrase], i: int, threshold: float) -> bool:
+    """Cut the attempt that the redo cue at phrases[i] cancels. If the new take restarts from a
+    few phrases further back, everything from there on goes. False if it's too long to be sure."""
+    clip = phrases[i].words[0].clip
+    before = []
+    for k in range(i - 1, max(-1, i - 5), -1):
+        if phrases[k].words[0].clip != clip:
+            break
+        if not all(w.cut for w in phrases[k].words):
+            before.append(k)
+    if not before:
+        return True
+    first = before[0]
+    if i + 1 < len(phrases):
+        for k in before[1:]:
+            if retake_score(phrases[k], phrases[i + 1]) >= threshold:
+                first = k
+    doomed = [w for k in range(first, i) for w in phrases[k].words]
+    if len(doomed) > ATTEMPT_MAX_WORDS:
+        return False
+    for w in doomed:
+        _cut(w, "retake")
+    return True
+
+
+def mark_stutters(words: list[Word]) -> None:
+    """"especially ... especially": the same word said again after a hesitation. Hindi doubling
+    ("alag alag", "jaldi jaldi") is spoken without a gap and stays."""
+    kept = [w for w in words if not w.cut and norm(w.text)]
+    for a, b in zip(kept, kept[1:]):
+        if a.clip == b.clip and norm(a.text) == norm(b.text) and len(norm(a.text)) >= 3 \
+                and b.start - a.end >= STUTTER_GAP:
+            _cut(a, "false_start")
 
 
 def cue_kind(p: Phrase) -> tuple[str | None, int]:
@@ -134,6 +233,19 @@ def mark_retakes(words: list[Word]) -> None:
     maybe_floor = threshold - 15
 
     for i, p in enumerate(phrases):
+        if i and (all(w.cut and w.reason == "cue" for w in phrases[i - 1].words)
+                  and len(p.tokens) <= 4 and all(t in CHATTER for t in p.tokens)):
+            for w in p.words:
+                _cut(w, "cue")
+            continue
+        if is_redo(p):
+            if discard_attempt(phrases, i, threshold):
+                for w in p.words:
+                    _cut(w, "cue")
+            else:
+                for w in p.words:
+                    w.maybe = "cue"
+            continue
         kind, k = cue_kind(p)
         spoken = [w for w in p.words if norm(w.text)]
         if kind == "only":
@@ -199,6 +311,7 @@ def _cut(w: Word, reason: str) -> None:
 def clean(words: list[Word]) -> list[Word]:
     """Apply all deterministic rules in place and return the words."""
     mark_fillers(words, [f.lower() for f in read_list(settings().paths.fillers)])
+    mark_stutters(words)
     mark_retakes(words)
     return words
 

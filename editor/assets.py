@@ -1,7 +1,8 @@
 """Find, download and validate overlay images.
 
 Sources, tried in order per kind:
-  logo  -> Simple Icons (CC0 brand SVGs, no key) -> Exa
+  logo  -> LobeHub icons (AI brands, MIT) / Simple Icons (CC0 brand SVGs), no key -> Exa
+           "OpenAI, Claude, Gemini" (comma-separated) makes one card with all the logos
   photo -> Exa (news/product pages, image links) -> Pexels (stock)
   image -> the user's own screenshot (no network)
 
@@ -21,6 +22,7 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
+from editor import cards
 from editor.config import secret, settings
 from editor.job import Job
 from editor.models import Asset, Clip, Overlay
@@ -29,6 +31,20 @@ log = logging.getLogger(__name__)
 
 UA = "ai-editor/0.1 (personal short-video tool)"
 MAX_BYTES = 12 * 1024 * 1024
+MAX_LOGOS = 4
+LOBE = "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.107.0/icons"
+# Spoken / written name -> LobeHub icon. Simple Icons has no OpenAI or Groq, and its "gemini"
+# is a different company.
+AI_BRANDS = {
+    "openai": "openai", "chatgpt": "openai", "gpt": "openai", "claude": "claude", "claude code": "claude",
+    "anthropic": "anthropic", "gemini": "gemini", "google gemini": "gemini", "groq": "groq", "grok": "grok",
+    "xai": "xai", "perplexity": "perplexity", "deepseek": "deepseek", "mistral": "mistral", "qwen": "qwen",
+    "copilot": "copilot", "github copilot": "githubcopilot", "midjourney": "midjourney", "meta ai": "metaai",
+    "ollama": "ollama", "cursor": "cursor", "elevenlabs": "elevenlabs", "hugging face": "huggingface",
+    "antigravity": "antigravity", "google antigravity": "antigravity",
+}
+# What "AI" in general looks like when no brand is named.
+GENERIC_AI = "OpenAI, Claude, Gemini"
 
 
 @dataclass
@@ -58,6 +74,17 @@ def simpleicons_slugs(query: str) -> list[str]:
 def search_simpleicons(query: str) -> list[Candidate]:
     return [Candidate(url=f"https://cdn.simpleicons.org/{s}", source="simpleicons", kind="logo",
                       title=query, credit="Simple Icons (CC0)") for s in simpleicons_slugs(query)]
+
+
+def search_lobe(query: str) -> list[Candidate]:
+    slug = AI_BRANDS.get(" ".join(query.lower().split()))
+    return [Candidate(url=f"{LOBE}/{slug}{v}.svg", source="lobehub", kind="logo", title=query,
+                      credit="LobeHub Icons (MIT)") for v in ("-color", "")] if slug else []
+
+
+def logo_names(query: str) -> list[str]:
+    """"OpenAI, Claude, Gemini" -> three names (one name for a normal query)."""
+    return list(dict.fromkeys(n.strip() for n in query.split(",") if n.strip()))[:MAX_LOGOS]
 
 
 def search_exa(query: str, http: httpx.Client) -> list[Candidate]:
@@ -100,7 +127,8 @@ def search_pexels(query: str, http: httpx.Client) -> list[Candidate]:
 
 def search(kind: str, query: str, http: httpx.Client) -> list[Candidate]:
     if kind == "logo":
-        return search_simpleicons(query) + search_exa(f"{query} logo", http)
+        known = search_lobe(query)
+        return (known or search_simpleicons(query)) + search_exa(f"{query} logo", http)
     return search_exa(query, http) + search_pexels(query, http)
 
 
@@ -189,6 +217,8 @@ def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = No
                 pass
     (job.dir / "assets").mkdir(exist_ok=True)
     new: list[Asset] = []
+    if ov.kind == "logo" and len(logo_names(query)) > 1:
+        return _fetch_logo_group(job, ov, logo_names(query), items)
     with client() as http:
         for c in search(ov.kind if ov.kind in ("logo", "photo") else "photo", query, http):
             if len(new) >= keep:
@@ -205,6 +235,37 @@ def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = No
             new.append(Asset(id=aid, overlay=ov.id, source=c.source, url=c.url,
                              path=path.relative_to(job.dir).as_posix(), width=img.width,
                              height=img.height, kind=c.kind, title=c.title[:120], credit=c.credit[:160]))
+    save(job, items + new)
+    return new
+
+
+def _fetch_logo_group(job: Job, ov: Overlay, names: list[str], items: list[Asset]) -> list[Asset]:
+    """One card with all the logos, then each logo by itself as swap options."""
+    found: list[tuple[str, Candidate, Image.Image]] = []
+    with client() as http:
+        for name in names:
+            # Clean vector logos only: a web photo of a logo would look wrong next to the others.
+            for c in search_lobe(name) or search_simpleicons(name):
+                img = download(c, http)
+                if img is not None:
+                    found.append((name, c, img))
+                    break
+            else:
+                log.info("No clean logo for %r, leaving it out of the group", name)
+    if not found:
+        return []
+    new: list[Asset] = []
+
+    def add(img: Image.Image, **kw) -> None:
+        aid = _next_id(items + new)
+        path = _save(img, job.dir / "assets" / aid)
+        new.append(Asset(id=aid, overlay=ov.id, path=path.relative_to(job.dir).as_posix(),
+                         width=img.width, height=img.height, **kw))
+    if len(found) > 1:
+        add(cards.logo_row([i for _, _, i in found]), source="logos", kind="logos",
+            title=" + ".join(n for n, _, _ in found), credit="LobeHub (MIT) / Simple Icons (CC0)")
+    for name, c, img in found:
+        add(img, source=c.source, url=c.url, kind="logo", title=name, credit=c.credit)
     save(job, items + new)
     return new
 

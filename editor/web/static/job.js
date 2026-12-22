@@ -100,6 +100,7 @@ function render() {
   renderMusic();
   renderReview();
   $("#bexport").disabled = !ready || BUSY.has(st);
+  $("#bredo").disabled = !ready || BUSY.has(st);
   $("#dlexport").hidden = !S.export;
   if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
   renderTranscript();
@@ -239,12 +240,16 @@ function renderSelbar2() {
     || '<option value="">(no screenshots or recordings uploaded)</option>';
   if (keep) $("#laymedia").value = keep;
   $("#ovmedia").innerHTML = stills.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("");
+  // Without screenshots or recordings only "just me" makes sense: hide the rest.
   const kind = $("#ovkind").value, img = kind === "image";
+  $("#lay").hidden = $("#blay").hidden = !media.length;
+  $("#ovq").placeholder = kind === "photo" ? "e.g. RTX 5090 graphics card" : "e.g. OpenAI, Claude, Gemini";
+  $("#ovkind").querySelector('[value="image"]').hidden = !stills.length;
   $("#ovmedia").hidden = !img; $("#ovq").hidden = img || kind === "file";
   $("#ovfind").hidden = img || kind === "file";
   $("#ovfind").href = findUrl($("#ovq").value || wordsText(...selSpan(), 4));
   $("#bov").textContent = kind === "file" ? "Choose file…" : "Add image";
-  $("#laymedia").hidden = $("#lay").value === "face";
+  $("#laymedia").hidden = !media.length || $("#lay").value === "face";
 }
 
 function selSpan() {
@@ -543,6 +548,9 @@ document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltx
 document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
 
 $("#breview").onclick = () => mutate("/review");
+$("#bredo").onclick = () => {
+  if (confirm("Make the whole edit again from your original clips?\n\nYour manual changes are replaced. Undo brings this version back.")) mutate("/redo");
+};
 $("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from editor import assets, llm
 from editor import music as music_mod
+from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
 from editor.models import LAYOUTS, Clip, EditPlan, Music, Overlay, Role, Segment, Word
@@ -64,12 +65,13 @@ Return:
   Every user media item should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Punch-ins at most one per ~10 s.
 - overlays: small image cards that pop up while a thing is mentioned (1.5-4 s):
   * logo: brand/company/console/game logo when the brand is named. query = the brand name only, e.g. "PlayStation", "NVIDIA", "Xbox".
+    When several brands are named together, or the speaker means a whole category ("AI tools", "consoles"), never pick one brand for it: query = 2-4 brand names separated by commas, e.g. "OpenAI, Claude, Gemini" or "PlayStation, Xbox, Nintendo". They appear side by side in one card.
   * photo: a product, device or news visual. query = a specific web image search, e.g. "PS6 console leaked render 2026", "RTX 5090 graphics card".
   * image: show one of the user's screenshots as a card instead of a cutaway; media = its clip id, query = "".
   media = "" for logo/photo. position: "top" normally, "center" during a cutaway-free stretch with nothing at the top.
   At most one overlay every ~5 s, none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble.
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
-- hook: a punchy 3-7 word on-screen title for the first seconds, same language style as the speaker (Hinglish ok, no emojis, no clickbait lies).
+- hook: a punchy 3-7 word on-screen title for the first seconds, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
 
 Prefer fewer, well-timed visuals over many. Use only ids that appear in the transcript."""
 
@@ -139,6 +141,9 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -
                 continue
         elif not query:
             continue
+        if kind == "logo":
+            query = generic_ai(query, [p.word.shown for p in placed.values() if a - 8 <= p.word.id <= b + 8],
+                               [p.word.shown for p in placed.values() if a - 1 <= p.word.id <= b + 1])
         ovs.append(Overlay(id=f"o{i + 1}", at_word=a, until_word=b, kind=kind, query=query[:100],
                            position=o.get("position") if o.get("position") in ("top", "center") else "top"))
         ovs[-1].candidates = [media] if kind == "image" else []  # resolved to an asset id later
@@ -150,6 +155,16 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -
     m = data.get("music") or {}
     plan.music = Music(mood=str(m.get("mood") or ""), energy=m.get("energy") or "medium", track=None)
     return plan
+
+
+def generic_ai(query: str, nearby: list[str], covered: list[str]) -> str:
+    """The speaker said "AI" in general but one company's logo was picked: show several."""
+    q = " ".join(query.lower().split())
+    said = " ".join(norm(w) for w in nearby).replace(" ", "")
+    if q == "ai" or (q in assets.AI_BRANDS and "ai" in {norm(w) for w in covered}
+                     and q.replace(" ", "") not in said and assets.AI_BRANDS[q] not in said):
+        return assets.GENERIC_AI
+    return query
 
 
 def fallback(clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:

@@ -8,14 +8,15 @@ from collections import Counter
 from pathlib import Path
 
 from editor import captions as cap
-from editor import llm, music, polish
+from editor import history, llm, music, polish
 from editor import plan as visual
 from editor.clean import clean, kept_ranges
 from editor.config import settings
 from editor.ingest import ingest
 from editor.job import Job
-from editor.models import Asset, Clip, EditPlan, Role, Word
+from editor.models import Asset, Clip, EditPlan, Role, Transcript, Word
 from editor.render import render, snap
+from editor.roman import romanize_words
 from editor.timeline import place_words, total
 from editor.transcribe import transcribe
 
@@ -23,14 +24,18 @@ log = logging.getLogger(__name__)
 
 
 def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
-                    keep_together: list[list[int]] | None = None) -> EditPlan:
-    """Rebuild ranges and caption groups from the (edited) word list."""
+                    keep_together: list[list[int]] | None = None, fresh: bool = False) -> EditPlan:
+    """Rebuild ranges and caption groups from the (edited) word list. fresh = start the plan
+    over (no layouts, cards, music or hook from the previous one)."""
     prev = job.load("plan.json", EditPlan) if job.has("plan.json") else None
+    version = (prev.version + 1) if prev else 1
+    if fresh:
+        prev = None
     kt = keep_together if keep_together is not None else (prev.keep_together if prev else [])
     ranges = snap(kept_ranges(words, clips), settings().video.fps)
     placed = place_words(words, ranges)
     plan = EditPlan(
-        version=(prev.version + 1) if prev else 1,
+        version=version,
         ranges=ranges,
         captions=cap.group(placed, kt),
         keep_together=kt,
@@ -100,77 +105,109 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
 
         job.set_status("processing", "transcribe", "Transcribing speech")
         transcript = transcribe(job, clips, fixture=fixture)
-        job.set_status("processing", "clean", "Removing fillers, retakes and pauses")
-        words = clean(transcript.words)
-
-        keep_together: list[list[int]] = []
-        llm_used = None
-        if use_llm and llm.available():
-            job.set_status("processing", "polish", "Cleaning captions with the LLM")
-            try:
-                keep_together, llm_used = polish.polish(words)
-            except llm.LLMUnavailable as e:
-                log.warning("Polish pass skipped: %s", e)
-        elif use_llm:
-            log.warning("No LLM API key configured; skipping polish pass.")
-        for w in words:
-            w.maybe = None
-        job.save("words.json", words)
-
-        plan = plan_from_words(job, clips, words, keep_together)
-
-        job.set_status("processing", "plan", "Planning layouts, images and music")
-        plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm)
-        if plan.overlays:
-            job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
-            visual.resolve_assets(job, clips, plan)
-        job.save("plan.json", plan)
-        if plan.music and plan.music.track:
-            music.mark_used(plan.music.track)
-
-        job.set_status("processing", "render", f"Rendering {quality}")
-        out = render_job(job, quality)
-
-        reviewed = None
-        if use_llm and settings().get("review", {}).get("enabled", False):
-            from editor import review  # late import: review builds on edits, which imports this module
-            if review.available():
-                job.set_status("processing", "review", "AI review of the preview")
-                try:
-                    rv = review.review(job)
-                    reviewed = {"backend": rv["backend"], "score": rv["score"],
-                                "issues": len(rv["issues"]), "auto_fixed": len(rv.get("auto", {}).get("applied", []))}
-                    if reviewed["auto_fixed"]:
-                        job.set_status("processing", "render", "Rendering preview with AI review fixes")
-                        out = render_job(job, quality)
-                except Exception as e:  # noqa: BLE001 - a failed review must never fail the job
-                    log.warning("AI review failed: %s", e)
-                    reviewed = {"error": str(e)[:300]}
-        plan = job.load("plan.json", EditPlan)
-
-        stats = {
-            "job": str(job.dir),
-            "output": str(out),
-            "transcriber": transcript.provider,
-            "llm": llm_used or "none",
-            "planner": planner,
-            "segments": len(plan.segments),
-            "overlays": len(plan.overlays),
-            "music": plan.music.track if plan.music else None,
-            "review": reviewed,
-            "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
-            "seconds_out": round(total(plan.ranges), 2),
-            "cuts": dict(Counter(w.reason for w in words if w.cut)),
-            "cut_count": len(plan.ranges),
-            "caption_groups": len(plan.captions),
-            "elapsed_s": round(time.time() - t0, 1),
-        }
-        job.save("stats.json", stats)
-        job.set_status("ready", message="Ready for review")
-        return stats
+        return _edit(job, clips, transcript, use_llm, quality, t0)
     except Exception as e:
         job.set_status("error", message=str(e))
         raise
+
+
+def redo(job: Job, *, use_llm: bool = True, quality: str = "preview") -> dict:
+    """Make the edit again from the saved clips and transcript with the current rules (no upload
+    or transcription). One undo step brings the previous edit back."""
+    t0 = time.time()
+    try:
+        clips = job.load("clips.json", list[Clip])
+        transcript = job.load("transcript.json", Transcript)
+        snapped = job.has("plan.json")
+        if snapped:
+            history.snapshot(job, "Redo edit from scratch")
+        try:
+            return _edit(job, clips, transcript, use_llm, quality, t0)
+        except Exception:
+            if snapped:
+                history.undo(job)  # put the previous edit back, so the job stays usable
+            raise
+    except Exception as e:
+        job.set_status("ready" if job.has("plan.json") else "error", message=f"Redo failed: {e}")
+        raise
+
+
+def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, quality: str, t0: float) -> dict:
+    """Everything after transcription: clean, captions, visual plan, images, render, review."""
+    job.set_status("processing", "clean", "Removing fillers, retakes and pauses")
+    romanize_words(transcript.words, use_llm=use_llm)
+    words = clean(transcript.words)
+
+    keep_together: list[list[int]] = []
+    llm_used = None
+    if use_llm and llm.available():
+        job.set_status("processing", "polish", "Cleaning captions with the LLM")
+        try:
+            keep_together, llm_used = polish.polish(words)
+        except llm.LLMUnavailable as e:
+            log.warning("Polish pass skipped: %s", e)
+    elif use_llm:
+        log.warning("No LLM API key configured; skipping polish pass.")
+    for w in words:
+        w.maybe = None
+    job.save("words.json", words)
+
+    plan = plan_from_words(job, clips, words, keep_together, fresh=True)
+
+    job.set_status("processing", "plan", "Planning layouts, images and music")
+    plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm)
+    # Card ids never repeat within a job: old cards stay on disk so undo can show them.
+    used = max((int(a.overlay[1:]) for a in load_assets(job).values()
+                if a.overlay and a.overlay[1:].isdigit()), default=0)
+    for n, ov in enumerate(plan.overlays, start=used + 1):
+        ov.id = f"o{n}"
+    if plan.overlays:
+        job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
+        visual.resolve_assets(job, clips, plan)
+    job.save("plan.json", plan)
+    if plan.music and plan.music.track:
+        music.mark_used(plan.music.track)
+
+    job.set_status("processing", "render", f"Rendering {quality}")
+    out = render_job(job, quality)
+
+    reviewed = None
+    if use_llm and settings().get("review", {}).get("enabled", False):
+        from editor import review  # late import: review builds on edits, which imports this module
+        if review.available():
+            job.set_status("processing", "review", "AI review of the preview")
+            try:
+                rv = review.review(job)
+                reviewed = {"backend": rv["backend"], "score": rv["score"],
+                            "issues": len(rv["issues"]), "auto_fixed": len(rv.get("auto", {}).get("applied", []))}
+                if reviewed["auto_fixed"]:
+                    job.set_status("processing", "render", "Rendering preview with AI review fixes")
+                    out = render_job(job, quality)
+            except Exception as e:  # noqa: BLE001 - a failed review must never fail the job
+                log.warning("AI review failed: %s", e)
+                reviewed = {"error": str(e)[:300]}
+    plan = job.load("plan.json", EditPlan)
+
+    stats = {
+        "job": str(job.dir),
+        "output": str(out),
+        "transcriber": transcript.provider,
+        "llm": llm_used or "none",
+        "planner": planner,
+        "segments": len(plan.segments),
+        "overlays": len(plan.overlays),
+        "music": plan.music.track if plan.music else None,
+        "review": reviewed,
+        "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
+        "seconds_out": round(total(plan.ranges), 2),
+        "cuts": dict(Counter(w.reason for w in words if w.cut)),
+        "cut_count": len(plan.ranges),
+        "caption_groups": len(plan.captions),
+        "elapsed_s": round(time.time() - t0, 1),
+    }
+    job.save("stats.json", stats)
+    job.set_status("ready", message="Ready for review")
+    return stats
 
 
 def run(files: list[Path], *, name: str | None = None, **kwargs) -> tuple[Job, dict]:

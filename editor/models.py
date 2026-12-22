@@ -6,6 +6,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from editor.roman import romanize
+
 
 class Role(str, Enum):
     talk = "talk"    # has speech: phone talking-head, or screen recording with voice-over
@@ -38,7 +40,8 @@ class Clip(BaseModel):
 class Word(BaseModel):
     id: int
     clip: str
-    text: str                  # as transcribed
+    text: str                  # as transcribed, in Roman letters
+    native: str | None = None  # the transcriber's original Hindi-script word, if it was one
     start: float               # seconds, in the clip's own timeline
     end: float
     conf: float = 1.0
@@ -49,7 +52,9 @@ class Word(BaseModel):
 
     @property
     def shown(self) -> str:
-        return self.display if self.display is not None else self.text
+        # romanize() is a no-op for Roman text; it is the last guard for anything typed or
+        # suggested by an AI in Hindi script.
+        return romanize(self.display if self.display is not None else self.text)
 
 
 class Transcript(BaseModel):
@@ -106,7 +111,7 @@ class Asset(BaseModel):
     path: str                    # relative to job dir
     width: int = 0
     height: int = 0
-    kind: str = "photo"          # logo | photo | image
+    kind: str = "photo"          # logo | logos (several in one card) | photo | image
     title: str = ""
     credit: str = ""
 

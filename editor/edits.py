@@ -15,6 +15,7 @@ from editor import music as music_mod
 from editor.job import Job
 from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.pipeline import latest_output, load_assets, plan_from_words
+from editor.roman import romanize
 from editor.timeline import place_words, total
 
 FRAMES = {"fill", "fitblur"}
@@ -358,7 +359,8 @@ def ui_state(job: Job) -> dict:
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)
         placed = {p.word.id: p for p in place_words(words, plan.ranges)}
-        out["words"] = [{"id": w.id, "clip": w.clip, "text": w.text, "display": w.display,
+        out["words"] = [{"id": w.id, "clip": w.clip, "text": romanize(w.text),
+                         "display": romanize(w.display) if w.display else w.display,
                          "cut": w.cut, "reason": w.reason,
                          "t": round(placed[w.id].start, 3) if w.id in placed else None,
                          "te": round(placed[w.id].end, 3) if w.id in placed else None}

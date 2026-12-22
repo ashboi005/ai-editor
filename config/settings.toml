@@ -101,6 +101,8 @@ gemini_timeout = 60   # seconds per model before trying the next one
 # Apply safe fixes automatically (one undo step). Other fixes become one-click suggestions.
 auto_apply = true
 auto_ops = ["caption", "restore", "swap_image", "search_image", "remove_image", "remove_layout", "layout", "hook"]
+# Also cut leftover retakes / false starts the reviewer finds (short, unbroken stretches only).
+auto_cut_retakes = true
 frames = 8          # evenly spaced frames, plus one per layout / image card
 max_frames = 14
 frame_width = 360

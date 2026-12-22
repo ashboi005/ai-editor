@@ -197,3 +197,35 @@ def test_purge_old_jobs(job_with_media, monkeypatch):
     assert job.status()["state"] == "archived" and not (job.dir / "media").exists()
     assert job.has("words.json")                     # history kept
     assert purge.purge_old(days=0) == []
+
+
+def test_review_cuts_leftover_retakes_but_not_content(job_with_media, monkeypatch):
+    from editor import review
+    job = job_with_media
+    render_job(job, "preview")
+    kept = [w.id for w in job.load("words.json", list[Word]) if not w.cut]
+    a, b, scattered = kept[2:4], kept[6:8], [kept[9], kept[12]]
+    cut = lambda ids: [{"op": "cut", "ids": ids, "text": "", "target": ""}]  # noqa: E731
+    monkeypatch.setattr(review, "available", lambda: ["gemini"])
+    monkeypatch.setattr(review, "run_gemini", lambda c, f: ({"summary": "", "score": 5, "issues": [
+        {"severity": "high", "kind": "retake", "t": 1, "problem": "old take", "ops": cut(a)},
+        {"severity": "low", "kind": "other", "t": 1, "problem": "boring part", "ops": cut(b)},
+        {"severity": "low", "kind": "retake", "t": 1, "problem": "scattered", "ops": cut(scattered)}]}, "gemini:t"))
+    rv = review.review(job)
+    assert [i["applied"] for i in rv["issues"]] == [True, False, False]
+
+
+def test_redo_rebuilds_and_undo_restores(job_with_media):
+    from editor import edits
+    from editor.pipeline import redo
+    job = job_with_media
+    job.save("transcript.json", {"provider": "fixture", "words": [
+        {**w.model_dump(), "cut": False, "reason": None, "display": None} for w in job.load("words.json", list[Word])]})
+    edits.set_hook(job, "my own hook")
+    before = job.load("plan.json", EditPlan)
+    redo(job, use_llm=False)
+    after = job.load("plan.json", EditPlan)
+    assert after.version > before.version and after.hook_text is None
+    assert job.status()["state"] == "ready" and job.status()["preview_version"] == after.version
+    edits.undo(job)
+    assert job.load("plan.json", EditPlan).hook_text == "my own hook"

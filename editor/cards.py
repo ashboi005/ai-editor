@@ -12,6 +12,7 @@ RADIUS = 32
 SHADOW = 26
 LOGO_BOX = 300
 LOGO_PAD = 56
+GROUP_BOX, GROUP_GAP = 190, 50   # each logo in a multi-logo card
 
 
 def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
@@ -32,12 +33,30 @@ def _with_shadow(card: Image.Image) -> Image.Image:
     return out
 
 
+def logo_row(logos: list[Image.Image]) -> Image.Image:
+    """Several logos side by side at equal visual size, on a transparent strip."""
+    w = len(logos) * GROUP_BOX + (len(logos) - 1) * GROUP_GAP
+    row = Image.new("RGBA", (w, GROUP_BOX), (0, 0, 0, 0))
+    for i, img in enumerate(logos):
+        img = img.convert("RGBA")
+        box = img.getchannel("A").getbbox()
+        img = img.crop(box) if box else img
+        k = GROUP_BOX / max(img.size)
+        img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+        x = i * (GROUP_BOX + GROUP_GAP) + (GROUP_BOX - img.width) // 2
+        row.alpha_composite(img, (x, (GROUP_BOX - img.height) // 2))
+    return row
+
+
 def make_card(src: Path, dest: Path, kind: str) -> Path:
     img = Image.open(src)
     img.load()
     img = img.convert("RGBA")
-    if kind == "logo":
-        img.thumbnail((LOGO_BOX, LOGO_BOX), Image.LANCZOS)
+    if kind in ("logo", "logos"):
+        if kind == "logo":
+            img.thumbnail((LOGO_BOX, LOGO_BOX), Image.LANCZOS)
+        else:
+            img.thumbnail((MAX_W - LOGO_PAD * 2, MAX_H), Image.LANCZOS)
         w, h = img.width + LOGO_PAD * 2, img.height + LOGO_PAD * 2
         card = Image.new("RGBA", (w, h), (255, 255, 255, 255))
         card.alpha_composite(img, (LOGO_PAD, LOGO_PAD))

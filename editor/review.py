@@ -45,11 +45,12 @@ SCHEMA = {
             "type": "object",
             "properties": {
                 "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+                "kind": {"type": "string", "enum": ["retake", "lost_content", "caption", "visual", "hook", "other"]},
                 "t": {"type": "number"},
                 "problem": {"type": "string"},
                 "ops": {"type": "array", "items": OP_SCHEMA},
             },
-            "required": ["severity", "t", "problem", "ops"],
+            "required": ["severity", "kind", "t", "problem", "ops"],
             "additionalProperties": False}},
     },
     "required": ["summary", "score", "issues"],
@@ -63,8 +64,8 @@ You get: the clip list, the full word-level transcript (every word with its id, 
 Look for, in priority order:
 1. Lost content: real sentences cut by mistake (a retake rule removing the only good take, a cut mid-thought) -> restore.
 2. Leftovers: retakes, false starts, "sorry"/"cut" cues, stutters or repeated lines still in the edit -> cut (cut the worse/earlier take, keep the final complete one).
-3. Wrong captions: misheard words (the transcriber mangles Hinglish and brand names: "Humbet"->"hum baat", "Kanaya"->"ka naya", "ps five"->"PS5"), English translations of Hindi, wrong brand casing -> caption (one word id each; put merged words into one id).
-4. Visual problems seen in the frames: image card showing the wrong thing / a different brand than spoken / unreadable / covering the face or captions; a layout showing unrelated media; a screenshot shown at the wrong moment -> swap_image, search_image, remove_image, layout, remove_layout.
+3. Wrong captions: misheard words (the transcriber mangles Hinglish and brand names: "Humbet"->"hum baat", "Kanaya"->"ka naya", "ps five"->"PS5"), English translations of Hindi, wrong brand casing, anything in Devanagari (captions are always Roman letters) -> caption (one word id each; put merged words into one id).
+4. Visual problems seen in the frames: one brand's logo while the speaker means a category ("AI tools") -> search_image with comma-separated names ("OpenAI, Claude, Gemini"); image card showing the wrong thing / a different brand than spoken / unreadable / covering the face or captions; a layout showing unrelated media; a screenshot shown at the wrong moment -> swap_image, search_image, remove_image, layout, remove_layout.
 5. Hook: missing, misleading or weak -> hook.
 Ignore the quality of the source footage itself (test patterns, lighting, camera) - judge only the editing.
 
@@ -74,14 +75,14 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - hook: text = new hook (3-7 words, same language style).
 - layout: ids = [first, last word id], text = cutaway|split|bubble|face, target = media clip id ("" for face).
 - remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.15".
-- add_image: ids = [first, last], target = "logo" (text = brand) | "photo" (text = image search) | screenshot clip id.
+- add_image: ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
 - swap_image / remove_image: target = card id.  search_image: target = card id, text = better search query.
 - music: text = mood | "next" | "off" | "on".  music_volume: text = dB like "-24".
 
 Return:
 - summary: 1-2 sentences on the overall edit.
 - score: 1-10 for how ready it is to upload.
-- issues: concrete problems, each with t (output seconds), severity, one-line problem description, and ops that fix it (empty if it needs the creator, e.g. a re-record).
+- issues: concrete problems, each with t (output seconds), severity, kind ("retake" = leftover attempts, cues, false starts and stutters ONLY; never use it for shortening or removing real content), one-line problem description, and ops that fix it (empty if it needs the creator, e.g. a re-record).
 Only report real problems; an empty list is fine. Use only ids that exist."""
 
 # Op kinds applied without asking. Everything else becomes a one-click suggestion.
@@ -345,7 +346,7 @@ def _validated(job: Job, issues: list[dict]) -> list[dict]:
         if bad:
             ops = [o for o in ops if o not in bad]
             notes.append(f"Dropped {len(bad)} caption change(s) that didn't match their word.")
-        out.append({"severity": it.get("severity", "low"), "t": float(it.get("t") or 0),
+        out.append({"severity": it.get("severity", "low"), "kind": it.get("kind") or "other", "t": float(it.get("t") or 0),
                     "problem": str(it.get("problem", ""))[:300], "ops": ops,
                     "notes": notes, "applied": False})
     return out
@@ -391,11 +392,37 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
               "frames": [f"review/frames/{p.name}" for _, _, p in frames]}
     if auto_apply if auto_apply is not None else c.get("auto_apply", True):
         allowed = set(c.get("auto_ops", DEFAULT_AUTO))
-        result["auto"] = apply_issues(job, result, [i for i, it in enumerate(issues)
-                                                    if it["ops"] and all(o["op"] in allowed for o in it["ops"])],
-                                      label="AI review fixes", save=False)
+        cuts_ok = _safe_retake_cuts(job, issues) if c.get("auto_cut_retakes", True) else set()
+        result["auto"] = apply_issues(
+            job, result, [i for i, it in enumerate(issues) if it["ops"] and all(
+                o["op"] in allowed or (o["op"] == "cut" and i in cuts_ok) for o in it["ops"])],
+            label="AI review fixes", save=False)
     job.save("review.json", result)
     return result
+
+
+MAX_CUT_WORDS, MAX_CUT_SHARE = 40, 0.2
+
+
+def _safe_retake_cuts(job: Job, issues: list[dict]) -> set[int]:
+    """Issues whose cuts may be applied without asking: leftover takes only, each one a single
+    unbroken stretch of speech, and together a small part of the video."""
+    _, words = _load(job)
+    kept = [w.id for w in words if not w.cut]
+    pos = {wid: i for i, wid in enumerate(kept)}
+    ok, total_cut = set(), 0
+    for i, it in enumerate(issues):
+        if it["kind"] != "retake":
+            continue
+        spans = [sorted(pos[x] for x in o["ids"] if x in pos) for o in it["ops"] if o["op"] == "cut"]
+        n = sum(map(len, spans))
+        if n > MAX_CUT_WORDS or any(s and s[-1] - s[0] + 1 != len(s) for s in spans):
+            continue
+        if total_cut + n > max(6, len(kept) * MAX_CUT_SHARE):
+            continue
+        total_cut += n
+        ok.add(i)
+    return ok
 
 
 def apply_issues(job: Job, result: dict, indexes: list[int], label: str, save: bool = True) -> dict:

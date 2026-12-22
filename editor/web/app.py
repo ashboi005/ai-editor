@@ -23,7 +23,7 @@ from editor.ai_edit import ai_edit
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
 from editor.models import Role
-from editor.pipeline import latest_output, process, render_job
+from editor.pipeline import latest_output, process, render_job, redo
 from editor.worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -441,6 +441,17 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             raise HTTPException(409, "Job is busy")
         freed = purge.clear_media(job, "Media deleted after upload")
         return {"freed_mb": round(freed / 1e6, 1)}
+
+    @app.post("/api/jobs/{job_id}/redo")
+    def post_redo(job_id: str):
+        job = get_job(job_id)
+        if not job.has("transcript.json") or not (job.dir / "media").exists():
+            raise HTTPException(400, "This job's media is gone, so it can't be redone. Upload it again.")
+        if job.status().get("state") in ("queued", "processing", "rendering"):
+            raise HTTPException(409, "Job is busy")
+        use_llm = bool(llm.available())
+        worker.submit(job, "redo", lambda: redo(job, use_llm=use_llm), queued_message="Redo queued")
+        return state(job)
 
     @app.post("/api/jobs/{job_id}/export")
     def post_export(job_id: str):

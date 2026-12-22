@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from editor import assets, llm
+from editor import agy, assets, llm
 from editor import music as music_mod
 from editor.clean import norm
 from editor.config import settings
@@ -69,11 +69,13 @@ Return:
   * photo: a product, device or news visual. query = a specific web image search, e.g. "PS6 console leaked render 2026", "RTX 5090 graphics card".
   * image: show one of the user's screenshots as a card instead of a cutaway; media = its clip id, query = "".
   media = "" for logo/photo. position: "top" normally, "center" during a cutaway-free stretch with nothing at the top.
-  At most one overlay every ~5 s, none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble.
+  Go through the whole transcript in order and make a card for EVERY specific product, device, app, service or brand the speaker names (their laptop, phone, MacBook, each tool they use) and for each category that has well-known brands. These cards are what makes the video interesting, so don't skip nameable things; do skip abstract ideas ("time", "setup", "job", "editing").
+  at_word..until_word must be the exact words where the thing is NAMED, never later. If the speaker corrects a name ("Groq, not Grok"), show only the one they mean. Transcription can garble names ("ESO Predator" = Acer Predator): search for the real product.
+  At most one overlay every ~5 s (if two are closer, keep the more visual one), none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble. Don't repeat the same card.
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
 - hook: a punchy 3-7 word on-screen title for the first seconds, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
 
-Prefer fewer, well-timed visuals over many. Use only ids that appear in the transcript."""
+Use only ids that appear in the transcript."""
 
 
 def _context(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
@@ -230,13 +232,28 @@ def place_unused(clips: list[Clip], words: list[Word], plan: EditPlan) -> None:
     plan.segments.sort(key=lambda s: s.from_word)
 
 
+def ask_planner(job: Job, context: str) -> tuple[dict, str]:
+    """Antigravity (your sign-in) when it's there: it finds far more of the products being named
+    than the fast API models, which are the fallback."""
+    c = settings().get("plan") or {}
+    if c.get("use_agy", True) and agy.exe():
+        try:
+            return agy.ask("Read instructions.md, then context.md, both in the current folder. "
+                           "Answer with the JSON object described in instructions.md.",
+                           SYSTEM, context, SCHEMA, job.dir / "review" / "plan",
+                           model=c.get("agy_model", "gemini-helium-low"), timeout=int(c.get("agy_timeout", 120)))
+        except llm.LLMUnavailable as e:
+            log.warning("Antigravity planner failed, using the API models: %s", e)
+    return llm.complete_json(SYSTEM, context, SCHEMA, "visual_plan")
+
+
 def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
               use_llm: bool = True) -> tuple[EditPlan, str]:
     """Fill segments/overlays/music/hook. Returns (plan, provider or 'rules')."""
     provider = "rules"
     if use_llm and llm.available():
         try:
-            data, provider = llm.complete_json(SYSTEM, _context(clips, words, plan), SCHEMA, "visual_plan")
+            data, provider = ask_planner(job, _context(clips, words, plan))
             validate(data, clips, words, plan)
             place_unused(clips, words, plan)
         except llm.LLMUnavailable as e:

@@ -297,7 +297,11 @@ def mark_retakes(words: list[Word]) -> None:
                 for w in tail:
                     _cut(w, "false_start")
                 continue
-        if best >= maybe_floor and len(p.tokens) <= MAYBE_MAX_WORDS:
+        # An abandoned attempt starts like its retake. Sharing only an ending ("X kaise karni hai
+        # ... Y kaise karni hai") is two different points.
+        same_start = any(q.tokens and fuzz.ratio(p.tokens[0], q.tokens[0]) >= 80
+                         for q in phrases[i + 1:i + 1 + lookahead]) if p.tokens else False
+        if best >= maybe_floor and same_start and len(p.tokens) <= MAYBE_MAX_WORDS:
             # Long phrases are never offered to the LLM as a whole: too much real content at stake.
             for w in p.words:
                 w.maybe = "retake"

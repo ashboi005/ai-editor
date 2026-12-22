@@ -40,7 +40,7 @@ AI_BRANDS = {
     "anthropic": "anthropic", "gemini": "gemini", "google gemini": "gemini", "groq": "groq", "grok": "grok",
     "xai": "xai", "perplexity": "perplexity", "deepseek": "deepseek", "mistral": "mistral", "qwen": "qwen",
     "copilot": "copilot", "github copilot": "githubcopilot", "midjourney": "midjourney", "meta ai": "metaai",
-    "ollama": "ollama", "cursor": "cursor", "elevenlabs": "elevenlabs", "hugging face": "huggingface",
+    "ollama": "ollama", "cursor": "cursor", "exa": "exa", "exa ai": "exa", "elevenlabs": "elevenlabs", "hugging face": "huggingface",
     "antigravity": "antigravity", "google antigravity": "antigravity",
 }
 # What "AI" in general looks like when no brand is named.

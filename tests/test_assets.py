@@ -206,3 +206,14 @@ def test_generic_ai_gets_several_logos_but_named_brand_does_not():
     assert f("ChatGPT", ["ChatGPT", "best", "AI"], ["AI"]) == "ChatGPT"
     assert f("Groq", ["GROQ", "wala"], ["GROQ"]) == "Groq"
     assert f("PlayStation", ["AI"], ["AI"]) == "PlayStation"
+
+
+def test_antigravity_json_is_found_despite_extra_output():
+    from editor.agy import extract_json
+    schema = {"required": ["a", "b"]}
+    good = '{"a": 1, "b": {"c": 2}}'
+    assert extract_json(good + '\n{"done": true}', schema)["b"] == {"c": 2}
+    assert extract_json('Here you go {x}: ```json\n' + good + "\n```", schema)["a"] == 1
+    assert extract_json(json.dumps({"status": "SUCCESS", "response": good + "\n\n" + good}), schema)["a"] == 1
+    with pytest.raises(ValueError):
+        extract_json('{"a": 1}', schema)

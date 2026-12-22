@@ -24,7 +24,7 @@ from pathlib import Path
 
 import httpx
 
-from editor import ai_edit, ff, history, llm
+from editor import agy, ai_edit, ff, history, llm
 from editor.config import secret, settings
 from editor.edits import EditError, _load
 from editor.job import Job
@@ -175,69 +175,21 @@ def extract_frames(video: Path, times: list[tuple[float, str]], dest: Path, widt
 
 # ---- backends ------------------------------------------------------------------------------
 def _extract_json(text: str) -> dict:
-    text = text.strip()
-    try:
-        data = json.loads(text)
-    except ValueError:
-        m = re.search(r"\{.*\}", text, re.S)
-        if not m:
-            raise ValueError("no JSON object in reviewer output")
-        data = json.loads(m.group(0))
-    if isinstance(data, dict) and "issues" not in data:
-        # CLI wrappers put the model's answer in a field.
-        for key in ("response", "result", "text", "output", "content"):
-            if isinstance(data.get(key), str):
-                return _extract_json(data[key])
-    llm._check_required(data, SCHEMA)
-    return data
+    return agy.extract_json(text, SCHEMA)
 
 
 def agy_exe() -> str | None:
-    """The Antigravity CLI: on PATH, or the installer's default per-user folder (a server
-    started before the install doesn't see the new PATH yet)."""
-    import os
-    name = cfg().get("agy_command", "agy")
-    found = shutil.which(name)
-    if found:
-        return found
-    default = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
-    return str(default) if default.exists() else None
+    return agy.exe()
 
 
 def run_agy(context: str, frames: list[tuple[float, str, Path]], workdir: Path) -> tuple[dict, str]:
-    exe = agy_exe()
-    if not exe:
-        raise llm.LLMUnavailable("Antigravity CLI (agy) is not installed")
     c = cfg()
-    (workdir / "context.md").write_text(context, encoding="utf-8")
-    (workdir / "instructions.md").write_text(SYSTEM, encoding="utf-8")
-    schema_file = workdir / "schema.json"
-    schema_file.write_text(json.dumps(SCHEMA), encoding="utf-8")
     listing = "\n".join(f"- frames/{p.name}: t={t:.1f}s ({why})" for t, why, p in frames)
     prompt = ("You are reviewing a video edit. Read instructions.md and context.md in the current "
               f"folder, and open each of these preview frames to look at them:\n{listing}\n"
-              "Then answer with the JSON object described in instructions.md. "
-              "Do not edit, create or delete any files and do not run commands.")
-    model = c.get("agy_model", "gemini-helium-medium")
-    timeout = int(c.get("agy_timeout", 300))
-    args = [exe, "-p", prompt, "--output-format", "json", "--json-schema", str(schema_file),
-            "--print-timeout", f"{timeout}s", "--disable-slash-commands"]
-    if model:
-        args += ["--model", model]
-    try:
-        r = subprocess.run(args, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout + 30, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        raise llm.LLMUnavailable("Antigravity CLI timed out")
-    if r.returncode != 0:
-        raise llm.LLMUnavailable(f"Antigravity CLI exit {r.returncode}: {(r.stderr or r.stdout)[-300:]}")
-    try:
-        wrapper = json.loads(r.stdout)
-        if isinstance(wrapper, dict) and wrapper.get("status") not in (None, "SUCCESS"):
-            raise llm.LLMUnavailable(f"Antigravity CLI status {wrapper.get('status')}")
-        return _extract_json(r.stdout), f"antigravity:{model or 'default'}"
-    except ValueError as e:
-        raise llm.LLMUnavailable(f"Antigravity CLI gave no usable JSON: {e}")
+              "Then answer with the JSON object described in instructions.md.")
+    return agy.ask(prompt, SYSTEM, context, SCHEMA, workdir, model=c.get("agy_model", "gemini-helium-medium"),
+                   timeout=int(c.get("agy_timeout", 300)))
 
 
 def run_gemini(context: str, frames: list[tuple[float, str, Path]]) -> tuple[dict, str]:

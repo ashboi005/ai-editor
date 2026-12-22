@@ -82,6 +82,13 @@ max_per_second = 0.2
 # Score 0..1; below this they are treated as unrelated.
 min_score = 0.55
 
+[plan]
+# Who picks the pop-up images, layouts, zooms and hook. Antigravity (your sign-in) first; if it
+# isn't available or out of quota, the [llm] models below do it.
+use_agy = true
+agy_model = "gemini-helium-low"   # as good as medium here and almost twice as fast
+agy_timeout = 120
+
 [review]
 # AI review after the first preview: a stronger model checks captions, cuts, layouts and
 # image cards (with still frames of the preview) and fixes what it can.

@@ -40,3 +40,10 @@ def media(tmp_path_factory):
         "song": tone,
         "dir": d,
     }
+
+
+@pytest.fixture(autouse=True)
+def no_antigravity(monkeypatch):
+    """Tests never spend the user's Antigravity quota."""
+    from editor import agy
+    monkeypatch.setattr(agy, "exe", lambda: None)

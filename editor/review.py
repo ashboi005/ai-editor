@@ -20,7 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 
+from rapidfuzz import fuzz
+
 from editor import agy, ai_edit, ff, history, llm
+from editor.clean import norm
 from editor.config import secret, settings
 from editor.edits import EditError, _load
 from editor.job import Job
@@ -236,6 +239,29 @@ def _normalize_op(op: dict) -> dict:
     return out
 
 
+def _merge_groups(words: list, ops: list[dict]) -> list[tuple[list[dict], bool]]:
+    """Caption fixes that join split words: the full text on one word, its neighbours blanked
+    ("20" + "26" -> "2026" + ""). Returns (ops of the group, does the text match the joined words)."""
+    pos = {w.id: i for i, w in enumerate(words)}
+    caps = {pos[o["ids"][0]]: o for o in ops if o["op"] == "caption" and o["ids"][0] in pos}
+    runs: list[list[int]] = []
+    for i in sorted(caps):
+        if runs and i == runs[-1][-1] + 1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    out = []
+    for run in runs:
+        texts = [caps[i]["text"] for i in run if caps[i]["text"]]
+        if len(run) < 2 or len(texts) != 1:
+            continue
+        joined = norm("".join(words[i].shown for i in run)).replace(" ", "")
+        text = norm(texts[0]).replace(" ", "")
+        same = joined == text if re.search(r"\d", joined + text) else fuzz.ratio(joined, text) >= 75
+        out.append(([caps[i] for i in run], same))
+    return out
+
+
 def _validated(job: Job, issues: list[dict]) -> list[dict]:
     clips, words = _load(job)
     plan = job.load("plan.json", EditPlan)
@@ -248,10 +274,16 @@ def _validated(job: Job, issues: list[dict]) -> list[dict]:
             seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays})
         # Same guard as the caption pass: a "fix" that matches a neighbouring word better than
         # its own word is a misalignment, not a correction.
-        caps = [{"id": o["ids"][0], "text": o["text"]} for o in ops if o["op"] == "caption" and o["text"]]
+        groups = _merge_groups(words, ops)
+        joins = [o for g, same in groups if same for o in g]
+        caps = [{"id": o["ids"][0], "text": o["text"]} for o in ops
+                if o["op"] == "caption" and o["text"] and o not in joins]
         ok = aligned_displays(words, caps) if caps else {}
-        bad = [o for o in ops if o["op"] == "caption" and o["text"] and ok.get(o["ids"][0]) != o["text"]]
+        bad = [o for o in ops if o["op"] == "caption" and o["text"] and o not in joins
+               and ok.get(o["ids"][0]) != o["text"]]
         if bad:
+            # Never blank the neighbours of a fix that was dropped: that would lose words.
+            bad += [o for g, _ in groups if any(o in bad for o in g) for o in g if o not in bad]
             ops = [o for o in ops if o not in bad]
             notes.append(f"Dropped {len(bad)} caption change(s) that didn't match their word.")
         out.append({"severity": it.get("severity", "low"), "kind": it.get("kind") or "other", "t": float(it.get("t") or 0),

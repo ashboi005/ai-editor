@@ -7,7 +7,6 @@ hmm
 hm
 mm
 aaa
-aa
 ah
 er
 erm
@@ -15,4 +14,5 @@ erm
 you know
 i mean
 # Words that are fillers only in some contexts are NOT listed here
+# ("aa" is a real Hindi verb: "yaad aa gayi", "maza aa raha tha")
 # (e.g. "matlab", "toh", "basically", "like"); the LLM pass decides those.

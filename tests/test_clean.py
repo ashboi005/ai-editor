@@ -178,3 +178,34 @@ def test_you_know_is_kept_in_a_real_sentence():
     ws = _ws("it was you know really fast")
     clean(ws)
     assert kept_text(ws) == "it was really fast"
+
+
+def test_hindi_verb_aa_is_not_a_filler():
+    for text in ("mujhe yaad aa gayi", "bahut maza aa raha tha"):
+        ws = [Word(id=i, clip="c1", text=t, start=i * 0.3, end=i * 0.3 + 0.28) for i, t in enumerate(text.split())]
+        clean(ws)
+        assert not any(w.cut for w in ws)
+    ws = [Word(id=i, clip="c1", text=t, start=i * 0.3, end=i * 0.3 + 0.28) for i, t in enumerate("toh umm dekho aaa yeh".split())]
+    clean(ws)
+    assert [w.text for w in ws if w.cut] == ["umm", "aaa"]
+
+
+def test_review_joins_split_words_completely_or_not_at_all(monkeypatch, tmp_path):
+    from editor import review
+    from editor.job import Job
+    from editor.models import EditPlan
+    monkeypatch.setenv("EDITOR_JOBS_DIR", str(tmp_path))
+    job = Job.create("join")
+    ws = [Word(id=i, clip="c1", text=t, start=i * 0.3, end=i * 0.3 + 0.28)
+          for i, t in enumerate("diya 20 26 ko tail scale chalega".split())]
+    job.save("words.json", ws)
+    job.save("clips.json", CLIPS)
+    job.save("plan.json", EditPlan(ranges=[]))
+
+    def ops(*pairs):
+        issue = {"ops": [{"op": "caption", "ids": [i], "text": t, "target": ""} for i, t in pairs]}
+        return [(o["ids"][0], o["text"]) for o in review._validated(job, [issue])[0]["ops"]]
+    assert ops((1, "2026"), (2, "")) == [(1, "2026"), (2, "")]
+    assert ops((4, "Tailscale"), (5, "")) == [(4, "Tailscale"), (5, "")]
+    assert ops((1, "2027"), (2, "")) == []       # a different number: nothing changes, nothing is hidden
+    assert ops((3, "")) == [(3, "")]             # hiding one caption on purpose still works

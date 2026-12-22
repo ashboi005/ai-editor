@@ -288,9 +288,10 @@ def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word
     """Download candidates for every overlay that has none yet (network) and pick by looking at them."""
     by_id = {c.id: c for c in clips}
     found: dict[str, list[Asset]] = {}
-    for ov in plan.overlays:
+    for n, ov in enumerate(plan.overlays, start=1):
         if ov.asset:
             continue
+        job.set_status("processing", "assets", f"Finding images: card {n} of {len(plan.overlays)}")
         if ov.kind == "image":
             c = by_id.get(ov.candidates[0] if ov.candidates else "")
             if c is not None:
@@ -306,6 +307,10 @@ def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word
     keep = settings().assets.per_overlay
     todo = list(mine)
     for last in (False, True):
+        if todo:
+            job.set_status("processing", "assets",
+                           f"AI is looking at {sum(len(found[i]) for i in todo)} images to pick the best "
+                           "(can take a minute or two)")
         choices = picker.choose(job, [picker.Card(mine[i], found[i], said(mine[i])) for i in todo])
         again = []
         for i in todo:

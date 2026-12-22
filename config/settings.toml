@@ -77,6 +77,14 @@ pexels_results = 6
 # Max overlays per second of video (0.25 = at most one every 4 s).
 max_per_second = 0.2
 
+[picker]
+# A vision model looks at the downloaded images and picks the right one per card.
+enabled = true
+look_at = 7                                # images downloaded per card before choosing
+agy_model = "gemini-helium-high"           # while a video is processed (all cards in one go)
+agy_model_quick = "gemini-helium-low"      # when you add or search an image yourself: same picks, faster
+agy_timeout = 150
+
 [sync]
 # Clips recorded at the same time (face cam + screen recording with mic) are matched by audio.
 # Score 0..1; below this they are treated as unrelated.
@@ -86,8 +94,14 @@ min_score = 0.55
 # Who picks the pop-up images, layouts, zooms and hook. Antigravity (your sign-in) first; if it
 # isn't available or out of quota, the [llm] models below do it.
 use_agy = true
-agy_model = "gemini-helium-low"   # as good as medium here and almost twice as fast
-agy_timeout = 120
+agy_model = "gemini-helium-high"
+agy_timeout = 240
+
+[ai_box]
+# The "Ask AI" box. Antigravity first, the [llm] models below if it's unavailable.
+use_agy = true
+agy_model = "gemini-helium-high"
+agy_timeout = 240
 
 [review]
 # AI review after the first preview: a stronger model checks captions, cuts, layouts and
@@ -98,7 +112,7 @@ backends = ["agy", "gemini", "text"]
 agy_command = "agy"
 # Uses your Antigravity sign-in (run `agy` once to log in; `agy usage` shows quota).
 # Helium = stronger, Hydrogen = lighter/faster. Suffix = effort: low|medium|high|xhigh.
-agy_model = "gemini-helium-medium"
+agy_model = "gemini-helium-high"
 agy_timeout = 300
 # Tested live: 3-flash-preview with low reasoning reviews in ~15 s; the others are fallbacks
 # (bigger models are often "high demand" 503 on the free tier).

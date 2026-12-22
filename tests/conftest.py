@@ -47,3 +47,13 @@ def no_antigravity(monkeypatch):
     """Tests never spend the user's Antigravity quota."""
     from editor import agy
     monkeypatch.setattr(agy, "exe", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_gemini_vision(monkeypatch):
+    """Nor the Gemini API's."""
+    from editor import llm
+
+    def off(*a, **k):
+        raise llm.LLMUnavailable("off in tests")
+    monkeypatch.setattr(llm, "gemini_vision", off)

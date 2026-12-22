@@ -217,3 +217,62 @@ def test_antigravity_json_is_found_despite_extra_output():
     assert extract_json(json.dumps({"status": "SUCCESS", "response": good + "\n\n" + good}), schema)["a"] == 1
     with pytest.raises(ValueError):
         extract_json('{"a": 1}', schema)
+
+
+def _pick(monkeypatch, *answers):
+    """Vision model stub: returns the answers in turn, records the cards it was shown."""
+    from editor import picker
+    seen, left = [], list(answers)
+
+    def ask(job, cards, quick):
+        picker._sheet(job, cards)  # the sheet must render for whatever was downloaded
+        seen.append([(c.overlay.id, len(c.options)) for c in cards])
+        return {"cards": left.pop(0)}
+    monkeypatch.setattr(picker, "_ask", ask)
+    return seen
+
+
+def _plan(kind, query):
+    return EditPlan(ranges=[], overlays=[Overlay(id="o1", at_word=1, until_word=2, kind=kind, query=query)])
+
+
+def test_wrong_image_is_rejected_and_best_comes_first(job, monkeypatch):
+    seen = _pick(monkeypatch, [{"id": "o1", "best": [2], "bad": [1], "search": ""}])
+    p = _plan("photo", "PS6 leak")
+    plan.resolve_assets(job, [], p)
+    by_id = {a.id: a for a in assets.load(job)}
+    assert seen == [[("o1", 2)]]
+    assert [by_id[i].source for i in p.overlays[0].candidates] == ["pexels"]
+    assert by_id[p.overlays[0].asset].source == "pexels"
+
+
+def test_no_fitting_image_searches_again_then_leaves_card_empty(job, monkeypatch):
+    seen = _pick(monkeypatch, [{"id": "o1", "best": [], "bad": [1, 2], "search": "better query"}])
+    p = _plan("photo", "PS6 leak")
+    plan.resolve_assets(job, [], p)   # the second search finds only images already rejected
+    assert len(seen) == 1 and p.overlays[0].asset is None and len(p.overlays[0].candidates) == 2
+
+
+def test_nonsense_or_missing_answer_keeps_search_order(job, monkeypatch):
+    _pick(monkeypatch, [{"id": "o9", "best": [1], "bad": [], "search": ""}])
+    p = _plan("photo", "PS6 leak")
+    plan.resolve_assets(job, [], p)
+    assert len(p.overlays[0].candidates) == 2 and p.overlays[0].asset == p.overlays[0].candidates[0]
+    _pick(monkeypatch, [{"id": "o1", "best": [9, "x", 2], "bad": [2, 0], "search": ""}])
+    from editor import picker
+    opts = assets.load(job)
+    assert picker.ranked(job, p.overlays[0], opts) == [opts[1], opts[0]]
+
+
+def test_black_logos_with_different_shapes_are_not_duplicates():
+    from PIL import ImageDraw
+    a, b = (Image.new("RGBA", (200, 200), (0, 0, 0, 0)) for _ in range(2))
+    ImageDraw.Draw(a).ellipse((20, 20, 100, 180), fill="black")
+    ImageDraw.Draw(b).rectangle((0, 120, 200, 200), fill="black")
+    assert assets._hamming(assets.ahash(a), assets.ahash(b)) > 5
+
+
+def test_symbol_only_logo_also_comes_with_its_name(job):
+    ov = Overlay(id="o1", at_word=1, until_word=2, kind="logo", query="PlayStation")
+    new = assets.fetch(job, ov, keep=2)
+    assert [a.title for a in new] == ["PlayStation", "PlayStation (symbol + name)"]

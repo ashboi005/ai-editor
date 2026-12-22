@@ -9,12 +9,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from editor import agy, assets, llm
+from editor import agy, assets, llm, picker
 from editor import music as music_mod
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
-from editor.models import LAYOUTS, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.timeline import place_words, total
 
 log = logging.getLogger(__name__)
@@ -276,9 +276,18 @@ def choose_music(plan: EditPlan, exclude: str | None = None) -> None:
         plan.music.track = None
 
 
-def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan) -> None:
-    """Download candidates for every overlay that has none yet (network)."""
+def _search(job: Job, ov: Overlay, query: str | None = None) -> list[Asset]:
+    try:
+        return assets.fetch(job, ov, query, keep=picker.pool())
+    except Exception as e:  # noqa: BLE001 - a failed image search must never fail the job
+        log.warning("Asset search failed for %r: %s", query or ov.query, e)
+        return []
+
+
+def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word] = ()) -> None:
+    """Download candidates for every overlay that has none yet (network) and pick by looking at them."""
     by_id = {c.id: c for c in clips}
+    found: dict[str, list[Asset]] = {}
     for ov in plan.overlays:
         if ov.asset:
             continue
@@ -288,10 +297,32 @@ def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan) -> None:
                 a = assets.from_clip(job, ov, c)
                 ov.candidates, ov.asset = [a.id], a.id
             continue
-        try:
-            new = assets.fetch(job, ov)
-        except Exception as e:  # noqa: BLE001 - a failed image search must never fail the job
-            log.warning("Asset search failed for %r: %s", ov.query, e)
-            new = []
-        ov.candidates = [a.id for a in new]
-        ov.asset = new[0].id if new else None
+        found[ov.id] = _search(job, ov)
+
+    def said(ov: Overlay) -> str:
+        return " ".join(w.shown for w in words if not w.cut and ov.at_word - 8 <= w.id <= ov.until_word + 4)
+
+    mine = {ov.id: ov for ov in plan.overlays if ov.id in found}
+    keep = settings().assets.per_overlay
+    todo = list(mine)
+    for last in (False, True):
+        choices = picker.choose(job, [picker.Card(mine[i], found[i], said(mine[i])) for i in todo])
+        again = []
+        for i in todo:
+            ov, c = mine[i], choices.get(i)
+            if c is not None and not c.order:
+                # Nothing shows the right thing: one better search, else no image rather than a wrong one.
+                more = _search(job, ov, c.search) if c.search and not last else []
+                if more:
+                    found[i] = more
+                    again.append(i)
+                    continue
+                log.info("No fitting image for %r, card left empty", ov.query)
+                ov.candidates, ov.asset = [a.id for a in found[i]][:keep], None
+                continue
+            order = (c.order if c else found[i])[:keep]
+            ov.candidates = [a.id for a in order]
+            ov.asset = order[0].id if order else None
+        todo = again
+        if not todo:
+            break

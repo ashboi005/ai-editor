@@ -74,7 +74,7 @@ def test_full_review_flow(client, clips):
 
     # No LLM key -> clear 400, not a crash.
     r = client.post(f"/api/jobs/{jid}/ai", json={"prompt": "remove the price part"})
-    assert r.status_code == 400 and "LLM" in r.json()["detail"]
+    assert r.status_code == 400 and "No AI available" in r.json()["detail"]
 
     s = client.post(f"/api/jobs/{jid}/render", json={"quality": "final"}).json()
     assert "final" in s

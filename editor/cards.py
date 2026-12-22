@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # Card limits at final resolution (1080x1920).
 MAX_W, MAX_H = 840, 640
 RADIUS = 32
 SHADOW = 26
 LOGO_BOX = 300
+LOGO_WIDE = 440      # written-out names may be wider than symbols
 LOGO_PAD = 56
 GROUP_BOX, GROUP_GAP = 190, 50   # each logo in a multi-logo card
 
@@ -48,13 +49,41 @@ def logo_row(logos: list[Image.Image]) -> Image.Image:
     return row
 
 
+def name_image(name: str) -> Image.Image:
+    """A brand name in plain dark type, for logos that only come as a symbol."""
+    font = None
+    for f in ("C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/arialbd.ttf"):
+        if Path(f).exists():
+            font = ImageFont.truetype(f, 120)
+            break
+    font = font or ImageFont.load_default(120)
+    x0, y0, x1, y1 = font.getbbox(name)
+    img = Image.new("RGBA", (x1 - x0 + 4, y1 - y0 + 4), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((2 - x0, 2 - y0), name, font=font, fill=(17, 17, 17, 255))
+    return img
+
+
+def lockup(symbol: Image.Image, name: Image.Image) -> Image.Image:
+    """Symbol above its written name, on a transparent background."""
+    def fit(img: Image.Image, w: int, h: int) -> Image.Image:
+        img = img.convert("RGBA")
+        img = img.crop(img.getchannel("A").getbbox() or (0, 0, *img.size))
+        k = min(w / img.width, h / img.height)
+        return img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+    s, n = fit(symbol, 420, 300), fit(name, 520, 110)
+    out = Image.new("RGBA", (max(s.width, n.width), s.height + 56 + n.height), (0, 0, 0, 0))
+    out.alpha_composite(s, ((out.width - s.width) // 2, 0))
+    out.alpha_composite(n, ((out.width - n.width) // 2, s.height + 56))
+    return out
+
+
 def make_card(src: Path, dest: Path, kind: str) -> Path:
     img = Image.open(src)
     img.load()
     img = img.convert("RGBA")
     if kind in ("logo", "logos"):
         if kind == "logo":
-            img.thumbnail((LOGO_BOX, LOGO_BOX), Image.LANCZOS)
+            img.thumbnail((LOGO_WIDE, LOGO_BOX), Image.LANCZOS)
         else:
             img.thumbnail((MAX_W - LOGO_PAD * 2, MAX_H), Image.LANCZOS)
         w, h = img.width + LOGO_PAD * 2, img.height + LOGO_PAD * 2

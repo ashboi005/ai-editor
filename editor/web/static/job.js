@@ -99,6 +99,7 @@ function render() {
   renderOverlays();
   renderMusic();
   renderReview();
+  renderChat();
   $("#bexport").disabled = !ready || BUSY.has(st);
   $("#bredo").disabled = !ready || BUSY.has(st);
   $("#dlexport").hidden = !S.export;
@@ -579,22 +580,30 @@ function log(kind, text) {
   div.className = "msg " + kind; div.textContent = text;
   $("#log").appendChild(div); $("#log").scrollTop = 1e9;
 }
+let chatShown = false;
+function renderChat() {  // earlier messages, once after a page load
+  if (chatShown || !S.chat) return;
+  chatShown = true;
+  S.chat.forEach(m => { log("you", m.prompt); if (m.reply) log("ai", m.reply); (m.notes || []).forEach(n => log("note", n)); });
+}
 async function sendPrompt() {
+  chatShown = true;
   const prompt = $("#prompt").value.trim();
   if (!prompt || busy) return;
   log("you", prompt);
   $("#prompt").value = "";
   $("#send").disabled = true; $("#send").textContent = "Thinking…";
+  const t0 = Date.now(), tick = setInterval(() => { $("#send").textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
   busy = true;
   try {
-    const r = await api(`/api/jobs/${encodeURIComponent(JOB)}/ai`, { json: { prompt } });
+    const r = await api(`/api/jobs/${encodeURIComponent(JOB)}/ai`, { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: video.currentTime || null } });
     if (r.result.reply) log("ai", r.result.reply);
     r.result.notes.forEach(n => log("note", n));
     setState(r.state);
   } catch (e) {
     log("err", e.message);
   } finally {
-    busy = false; $("#send").disabled = false; $("#send").textContent = "Apply";
+    clearInterval(tick); busy = false; $("#send").disabled = false; $("#send").textContent = "Apply";
   }
 }
 $("#send").onclick = sendPrompt;

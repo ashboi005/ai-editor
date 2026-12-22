@@ -164,7 +164,7 @@ def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, qu
         ov.id = f"o{n}"
     if plan.overlays:
         job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
-        visual.resolve_assets(job, clips, plan)
+        visual.resolve_assets(job, clips, plan, words)
     job.save("plan.json", plan)
     if plan.music and plan.music.track:
         music.mark_used(plan.music.track)

@@ -8,20 +8,23 @@ is applied, and the whole request is one undo step.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 
-from editor import edits, history, llm
+from editor import agy, edits, history, llm
 from editor import music as music_mod
+from editor.clean import split_phrases
+from editor.config import settings
 from editor.edits import FRAMES, EditError, _load
 from editor.job import Job
 from editor.models import LAYOUTS, EditPlan, Role
-from editor.pipeline import load_assets, plan_from_words
-from editor.timeline import place_words
+from editor.pipeline import latest_output, load_assets, plan_from_words
+from editor.timeline import place_words, total
 
 log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_layout",
-       "add_image", "swap_image", "search_image", "remove_image", "music", "music_volume",
+       "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
        "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
@@ -65,10 +68,21 @@ Image cards (small pictures that pop up):
 - swap_image: show the next already-found option. target = overlay id (o1, o2...).
 - search_image: find different images. target = overlay id, text = new search query (for a logo card, comma-separated names show several logos).
 - remove_image: target = overlay id.
+- move_image: show an existing card on other words. target = overlay id, ids = [first, last word id].
 Music:
 - music: text = a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on".
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -20. "quieter" = current-4, "louder" = current+4.
-- unsupported: the request needs something not available (sound effects, animations, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
+- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
+
+Takes: creators record the same line several times. "Lines as recorded" lists everything that was said in recording order, including lines that are CUT, so takes of one line sit near each other with similar wording. For "keep the second take instead of the third":
+1. Find all takes of that line (count only real attempts, in recorded order; broken-off ones and "sorry"/"cancel"/"retake" remarks are not good takes, but the creator may count them, so go by their description).
+2. restore EVERY cut word of the wanted take, first to last, so it plays as a complete sentence (leave out only "um"-type fillers).
+3. cut EVERY kept word of the other takes of that line. The line must play exactly once.
+4. Read the result with the lines before and after it: it must flow with nothing missing or said twice.
+5. Image cards and layouts on words you cut disappear. If the restored take names the same thing, move_image the card there (or layout again).
+6. If the restored words' captions are misheard but the other take shows the right spelling, fix them with caption.
+
+If the request says "this", "here" or "yeh wala", it means the selected words if there are any, else what plays at the playhead. Earlier messages show what "it" or "the other one" refers to. If it's truly unclear which part is meant, change nothing and ask one short question in reply.
 
 Transcript lines are: id<TAB>[clip]<TAB>t=<output seconds or CUT><TAB>caption text. Output seconds are positions in the current edit ("first 5 seconds" = kept words with t < 5).
 
@@ -101,9 +115,20 @@ def _context(job: Job) -> str:
     word_lines = "\n".join(
         f"{w.id}\t[{w.clip}]\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'CUT'}\t{w.shown}"
         for w in words)
+    # Phrases of the raw recording, cut or not: this is where alternative takes are visible.
+    state = {w.id: w for w in words}
+    lines = []
+    for ph in split_phrases([w.model_copy(update={"cut": False}) for w in words], 0.6):
+        ids = [w.id for w in ph.words]
+        cut = [state[i] for i in ids if state[i].cut]
+        how = ("KEPT" if not cut else f"CUT ({cut[0].reason})" if len(cut) == len(ids)
+               else f"PARTLY CUT (words {', '.join(str(w.id) for w in cut)})")
+        lines.append(f"words {ids[0]}-{ids[-1]} [{ph.words[0].clip}] {how}: {' '.join(w.shown for w in ph.words)}")
+    take_lines = "\n".join(lines)
     return (f"Clips:\n{clip_lines}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n\n"
-            f"Hook text: {plan.hook_text or '(none)'}\n\nTranscript:\n{word_lines}")
+            f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
+            f"Transcript:\n{word_lines}")
 
 
 def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
@@ -138,6 +163,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "target": target})
         elif kind == "add_image" and ids and ((target in ("logo", "photo") and text) or target in still_ids):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
+        elif kind == "move_image" and target in ov_ids and ids:
+            good.append({"op": kind, "target": target, "ids": [min(ids), max(ids)]})
         elif kind in ("swap_image", "remove_image") and target in ov_ids:
             good.append({"op": kind, "target": target})
         elif kind == "search_image" and target in ov_ids and text:
@@ -179,6 +206,8 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.next_asset(job, target)
     elif kind == "search_image":
         edits.requery(job, target, text)
+    elif kind == "move_image":
+        edits.update_overlay(job, target, at_word=op["ids"][0], until_word=op["ids"][1])
     elif kind == "remove_image":
         edits.remove_overlay(job, target)
     elif kind == "music":
@@ -235,26 +264,111 @@ def apply_ops(job: Job, ops: list[dict], label: str) -> list[str]:
     return notes
 
 
-def ai_edit(job: Job, prompt: str) -> dict:
+CHAT_KEEP = 20
+
+
+def chat(job: Job) -> list[dict]:
+    return job.load("chat.json", list) if job.has("chat.json") else []
+
+
+def _request(job: Job, prompt: str, selected: list[int], playhead: float | None) -> str:
+    """The user's words plus what they're looking at and what was said before."""
+    clips, words = _load(job)
+    parts = []
+    past = chat(job)[-6:]
+    if past:
+        parts.append("Earlier messages (oldest first):\n" + "\n".join(
+            f"- creator: {m['prompt']}\n  you: {m['reply']}" + (f" [{m['did']}]" if m.get("did") else "") for m in past))
+    by_id = {w.id: w for w in words}
+    sel = [i for i in selected if i in by_id]
+    if sel:
+        parts.append(f"Selected words: ids {sel[0]}-{sel[-1]}: \"{' '.join(by_id[i].shown for i in sel[:60])}\"")
+    if playhead is not None:
+        plan = job.load("plan.json", EditPlan)
+        now = [p.word for p in place_words(words, plan.ranges) if abs(p.start - playhead) < 1.5]
+        if now:
+            parts.append(f"Playhead: {playhead:.1f}s, around words {now[0].id}-{now[-1].id}")
+    parts.append(f"Request: {prompt}")
+    return "\n\n".join(parts)
+
+
+def _ask(job: Job, request: str) -> tuple[dict, str]:
+    """Antigravity on the user's sign-in (it also sees preview frames), else the API models."""
+    c = settings().get("ai_box") or {}
+    context = f"{_context(job)}\n\n{request}"
+    if c.get("use_agy", True) and agy.exe():
+        from editor import review  # late import: review builds on this module
+        work = job.dir / "review" / "ask"
+        frames = []
+        video = latest_output(job, "preview")
+        if video is not None:
+            plan = job.load("plan.json", EditPlan)
+            _, shots = review.build_context(job)
+            try:
+                frames = review.extract_frames(video, review.frame_times(total(plan.ranges), shots, 4, 10),
+                                               work / "frames", 360)
+            except Exception as e:  # noqa: BLE001 - frames are a bonus
+                log.warning("No preview frames for the AI box: %s", e)
+        listing = "\n".join(f"- frames/{p.name}: t={t:.1f}s ({why})" for t, why, p in frames)
+        try:
+            data, used = agy.ask(
+                "Read instructions.md, then context.md, both in the current folder. The request is at the end of "
+                "context.md. Answer with the JSON object {ops, reply} using only the operations in instructions.md."
+                + (f"\nOnly if the request is about how something looks, open the preview frames it concerns:\n{listing}"
+                   if listing else ""),
+                SYSTEM, context, SCHEMA, work, model=c.get("agy_model", "gemini-helium-high"),
+                timeout=int(c.get("agy_timeout", 240)))
+            data["ops"] = [review._normalize_op(o) for o in data.get("ops", [])]
+            return data, used
+        except llm.LLMUnavailable as e:
+            log.warning("Antigravity failed for the AI box, using the API models: %s", e)
+    return llm.complete_json(SYSTEM, context, SCHEMA, "edit_ops")
+
+
+def _what_changed(before: list, after: list) -> str:
+    """Plain summary of the words that went out and came back, straight from the data."""
+    old = {w.id: w for w in before}
+
+    def quote(ws) -> str:
+        text = [w.shown for w in ws if w.shown]
+        return " ".join(text) if len(text) <= 16 else " ".join(text[:8]) + " … " + " ".join(text[-5:])
+    out = [w for w in after if w.cut and not old[w.id].cut]
+    back = [w for w in after if not w.cut and old[w.id].cut]
+    bits = []
+    if back:
+        bits.append(f"Brought back: “{quote(back)}”")
+    if out:
+        bits.append(f"Cut: “{quote(out)}”")
+    return " · ".join(bits)
+
+
+def ai_edit(job: Job, prompt: str, selected: list[int] = (), playhead: float | None = None) -> dict:
     prompt = prompt.strip()
     if not prompt:
         raise EditError("Type what you want changed.")
-    if not llm.available():
-        raise EditError("No LLM API key configured (add GROQ_API_KEY or GEMINI_API_KEY to .env).")
+    if not llm.available() and not agy.exe():
+        raise EditError("No AI available: sign in to Antigravity, or add GROQ_API_KEY / GEMINI_API_KEY to .env.")
+    _load(job)
+    data, provider = _ask(job, _request(job, prompt, list(selected), playhead))
+    # Loaded after the AI answered: other edits may have happened while it was thinking.
     clips, words = _load(job)
     plan = job.load("plan.json", EditPlan)
-    data, provider = llm.complete_json(SYSTEM, f"{_context(job)}\n\nRequest: {prompt}", SCHEMA, "edit_ops")
     ops, notes = validate(
         data.get("ops", []), {w.id for w in words}, {c.id for c in clips},
         media_ids={c.id for c in clips if c.role != Role.talk},
         still_ids={c.id for c in clips if c.role == Role.still},
         seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays})
     reply = str(data.get("reply", "")).strip()
-    changed = False
+    changed, did = False, ""
     if ops:
         before = len(history.entries(job))
         notes += apply_ops(job, ops, f"AI: {prompt[:60]}")
         changed = len(history.entries(job)) > before
-    elif not notes:
+        did = _what_changed(words, _load(job)[1])
+        if did:
+            notes.insert(0, did)
+    elif not notes and not reply:
         notes.append("I couldn't map that to a change - try being more specific.")
+    job.save("chat.json", (chat(job) + [{"at": datetime.now().isoformat(timespec="seconds"), "prompt": prompt[:1000],
+                                         "reply": reply, "did": did, "notes": notes}])[-CHAT_KEEP:])
     return {"reply": reply, "ops": ops, "notes": notes, "provider": provider, "changed": changed}

@@ -20,7 +20,7 @@ copy .env.example .env   # then paste your keys (see comments inside)
 uv run python -m editor check
 ```
 
-Optional, and recommended for the AI review: install the Antigravity CLI and sign in once with `agy`. The review then runs on your Google sign-in (Gemini Helium) instead of the API key. `agy usage` shows your quota.
+Optional, and recommended for the AI review: install the Antigravity CLI and sign in once with `agy`. The review, visual plan, image picks and Ask AI box then run on your Google sign-in (Gemini Helium High) instead of the API keys. `agy usage` shows your quota.
 
 ## Web app (review from your Mac)
 
@@ -47,13 +47,15 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
   - zoom in
   - add a logo, a web photo, one of your screenshots, or an image from your computer
 - **Your own images:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
-- **Image cards:** switch between the found options, search again, upload, top/middle, remove.
+- **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
 - **Layouts:** change the type and media in place.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes, "Review edit" to run again.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
   - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam"
+  - it knows every take, including the cut ones: "I said the setup line three times, keep the second one"
+  - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
 - **Render final** gives the 1080×1920 MP4.
 - **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked.
 - **Delete media** after uploading. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.

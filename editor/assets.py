@@ -16,6 +16,7 @@ import io
 import logging
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,30 @@ def search_lobe(query: str) -> list[Candidate]:
                       credit="LobeHub Icons (MIT)") for v in ("-color", "")] if slug else []
 
 
+def lobe_wordmark(query: str) -> Candidate | None:
+    """The brand's official written-out name, where LobeHub has it."""
+    slug = AI_BRANDS.get(" ".join(query.lower().split()))
+    return Candidate(url=f"{LOBE}/{slug}-text.svg", source="lobehub", kind="logo", title=f"{query} (name)",
+                     credit="LobeHub Icons (MIT)") if slug else None
+
+
+def logo_lockup(query: str, http: httpx.Client) -> tuple[Candidate, Image.Image] | None:
+    """Symbol with the brand name under it, so viewers know what a lesser-known symbol is."""
+    symbols = search_lobe(query) or [c for c in search_simpleicons(query)
+                                     if c.url.endswith("/" + simpleicons_slugs(query)[0])]
+    for c in symbols:
+        icon = download(c, http)
+        if icon is None:
+            continue
+        mark = lobe_wordmark(query) if c.source == "lobehub" else None
+        name = download(mark, http, max_aspect=12) if mark else None
+        if name is None and len(query) > 20:
+            return None
+        return (Candidate(url=c.url + "#name", source=c.source, kind="logo", title=f"{query} (symbol + name)",
+                          credit=c.credit), cards.lockup(icon, name or cards.name_image(query)))
+    return None
+
+
 def logo_names(query: str) -> list[str]:
     """"OpenAI, Claude, Gemini" -> three names (one name for a normal query)."""
     return list(dict.fromkeys(n.strip() for n in query.split(",") if n.strip()))[:MAX_LOGOS]
@@ -128,12 +153,18 @@ def search_pexels(query: str, http: httpx.Client) -> list[Candidate]:
 def search(kind: str, query: str, http: httpx.Client) -> list[Candidate]:
     if kind == "logo":
         known = search_lobe(query)
-        return (known or search_simpleicons(query)) + search_exa(f"{query} logo", http)
+        mark = lobe_wordmark(query)
+        return ([mark] if mark else []) + (known or search_simpleicons(query)) + search_exa(f"{query} logo", http)
     return search_exa(query, http) + search_pexels(query, http)
 
 
 # ---- downloading -------------------------------------------------------------------------
 def ahash(img: Image.Image) -> int:
+    if img.mode in ("RGBA", "LA", "P"):   # compare what is visible: all-black logos differ only in alpha
+        img = img.convert("RGBA")
+        flat = Image.new("RGBA", img.size, "white")
+        flat.alpha_composite(img)
+        img = flat
     small = img.convert("L").resize((8, 8), Image.BILINEAR)
     px = list(small.tobytes())
     avg = sum(px) / len(px)
@@ -144,7 +175,7 @@ def _hamming(a: int, b: int) -> int:
     return bin(a ^ b).count("1")
 
 
-def download(c: Candidate, http: httpx.Client) -> Image.Image | None:
+def download(c: Candidate, http: httpx.Client, max_aspect: float = 3.2) -> Image.Image | None:
     try:
         r = http.get(c.url)
     except httpx.HTTPError as e:
@@ -171,9 +202,17 @@ def download(c: Candidate, http: httpx.Client) -> Image.Image | None:
     w, h = img.size
     if c.kind != "logo" and min(w, h) < settings().assets.min_side:
         return None
-    if max(w, h) / max(1, min(w, h)) > 3.2:
+    if max(w, h) / max(1, min(w, h)) > max_aspect:
         return None  # banners, sprites
     return img
+
+
+def _downloaded(found: list[tuple[Candidate, Image.Image | None]], http: httpx.Client, batch: int):
+    """(candidate, image or None) in search order, downloading a batch at a time in parallel."""
+    with ThreadPoolExecutor(8) as ex:
+        for i in range(0, len(found), max(1, batch)):
+            part = found[i:i + max(1, batch)]
+            yield from zip([c for c, _ in part], ex.map(lambda x: x[1] or download(x[0], http), part))
 
 
 def _save(img: Image.Image, dest_base: Path) -> Path:
@@ -220,10 +259,16 @@ def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = No
     if ov.kind == "logo" and len(logo_names(query)) > 1:
         return _fetch_logo_group(job, ov, logo_names(query), items)
     with client() as http:
-        for c in search(ov.kind if ov.kind in ("logo", "photo") else "photo", query, http):
+        found: list[tuple[Candidate, Image.Image | None]] = [
+            (c, None) for c in search(ov.kind if ov.kind in ("logo", "photo") else "photo", query, http)]
+        if ov.kind == "logo" and keep > 1:
+            named = logo_lockup(query, http)
+            if named:
+                own = sum(c.source != "exa" for c, _ in found)   # after the clean logos, before the web
+                found.insert(own, named)
+        for c, img in _downloaded(found, http, keep):
             if len(new) >= keep:
                 break
-            img = download(c, http)
             if img is None:
                 continue
             hsh = ahash(img)

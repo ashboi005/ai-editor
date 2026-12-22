@@ -89,3 +89,56 @@ def _check_required(data: dict, schema: dict) -> None:
     missing = [k for k in schema.get("required", []) if k not in data]
     if missing:
         raise ValueError(f"LLM JSON missing keys: {missing}")
+
+
+def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: dict, name: str) -> tuple[dict, str]:
+    """One request with images to Gemini's API, trying the [review] gemini_models in order.
+    `content` is (text, JPEG bytes or None) in reading order."""
+    import base64
+
+    from editor import agy  # late import: agy builds on this module
+    key = secret("GEMINI_API_KEY")
+    if not key:
+        raise LLMUnavailable("GEMINI_API_KEY is not set")
+    c = settings().get("review") or {}
+    parts: list[dict] = []
+    for text, jpeg in content:
+        parts.append({"type": "text", "text": text})
+        if jpeg:
+            parts.append({"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}})
+    errors = []
+    for model in c.get("gemini_models", ["gemini-3-flash-preview", "gemini-flash-latest",
+                                             "gemini-3.1-flash-lite"]):
+        if errors and len(errors) > 1 and "timed out" in errors[-1].lower() and "timed out" in errors[-2].lower():
+            break  # network trouble, not model trouble: stop burning time
+        for attempt in range(2):
+            try:
+                r = httpx.post(
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout=float(c.get("gemini_timeout", 90)),
+                    json={"model": model, "temperature": 0.2,
+                          **({"reasoning_effort": c.get("gemini_reasoning", "low")}
+                             if c.get("gemini_reasoning", "low") else {}),
+                          "messages": [{"role": "system", "content": system},
+                                       {"role": "user", "content": parts}],
+                          "response_format": {"type": "json_schema", "json_schema": {
+                              "name": name, "schema": schema, "strict": False}}})
+            except httpx.HTTPError as e:
+                log.warning("Gemini %s failed: %r", model, e)
+                errors.append(f"{model}: {e!r}")
+                break
+            if r.status_code in (429, 500, 503) and attempt == 0:
+                time.sleep(4)
+                continue
+            if r.status_code != 200:
+                log.warning("Gemini %s: HTTP %s %s", model, r.status_code, r.text[:150])
+                errors.append(f"{model}: HTTP {r.status_code} {r.text[:150]}")
+                break
+            try:
+                return agy.extract_json(r.json()["choices"][0]["message"]["content"], schema), f"gemini:{model}"
+            except (KeyError, ValueError) as e:
+                errors.append(f"{model}: {e}")
+                break
+    raise LLMUnavailable("Gemini vision failed: " + "; ".join(errors))

@@ -12,17 +12,13 @@ Backends, tried in order (settings [review].backends):
 
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import re
 import shutil
-import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
-import httpx
 
 from editor import agy, ai_edit, ff, history, llm
 from editor.config import secret, settings
@@ -193,49 +189,9 @@ def run_agy(context: str, frames: list[tuple[float, str, Path]], workdir: Path) 
 
 
 def run_gemini(context: str, frames: list[tuple[float, str, Path]]) -> tuple[dict, str]:
-    key = secret("GEMINI_API_KEY")
-    if not key:
-        raise llm.LLMUnavailable("GEMINI_API_KEY is not set")
-    content: list[dict] = [{"type": "text", "text": context + "\n\nPreview frames follow."}]
-    for t, why, p in frames:
-        content.append({"type": "text", "text": f"Frame at t={t:.1f}s ({why}):"})
-        content.append({"type": "image_url", "image_url": {
-            "url": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}})
-    errors = []
-    for model in cfg().get("gemini_models", ["gemini-3-flash-preview", "gemini-flash-latest",
-                                             "gemini-3.1-flash-lite"]):
-        if errors and len(errors) > 1 and "timed out" in errors[-1].lower() and "timed out" in errors[-2].lower():
-            break  # network trouble, not model trouble: stop burning time
-        for attempt in range(2):
-            try:
-                r = httpx.post(
-                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                    headers={"Authorization": f"Bearer {key}"},
-                    timeout=float(cfg().get("gemini_timeout", 90)),
-                    json={"model": model, "temperature": 0.2,
-                          **({"reasoning_effort": cfg().get("gemini_reasoning", "low")}
-                             if cfg().get("gemini_reasoning", "low") else {}),
-                          "messages": [{"role": "system", "content": SYSTEM},
-                                       {"role": "user", "content": content}],
-                          "response_format": {"type": "json_schema", "json_schema": {
-                              "name": "edit_review", "schema": SCHEMA, "strict": False}}})
-            except httpx.HTTPError as e:
-                log.warning("Gemini %s failed: %r", model, e)
-                errors.append(f"{model}: {e!r}")
-                break
-            if r.status_code in (429, 500, 503) and attempt == 0:
-                time.sleep(4)
-                continue
-            if r.status_code != 200:
-                log.warning("Gemini %s: HTTP %s %s", model, r.status_code, r.text[:150])
-                errors.append(f"{model}: HTTP {r.status_code} {r.text[:150]}")
-                break
-            try:
-                return _extract_json(r.json()["choices"][0]["message"]["content"]), f"gemini:{model}"
-            except (KeyError, ValueError) as e:
-                errors.append(f"{model}: {e}")
-                break
-    raise llm.LLMUnavailable("Gemini review failed: " + "; ".join(errors))
+    content: list[tuple[str, bytes | None]] = [(context + "\n\nPreview frames follow.", None)]
+    content += [(f"Frame at t={t:.1f}s ({why}):", p.read_bytes()) for t, why, p in frames]
+    return llm.gemini_vision(SYSTEM, content, SCHEMA, "edit_review")
 
 
 def run_text(context: str) -> tuple[dict, str]:

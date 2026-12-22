@@ -49,6 +49,8 @@ class TextBody(BaseModel):
 
 class PromptBody(BaseModel):
     prompt: str
+    selected: list[int] = []        # words selected in the transcript ("this part")
+    playhead: float | None = None   # where the preview is paused, output seconds
 
 
 class RenderBody(BaseModel):
@@ -388,7 +390,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def post_ai(job_id: str, body: PromptBody):
         job = get_job(job_id)
         try:
-            result = ai_edit(job, body.prompt)
+            result = ai_edit(job, body.prompt, selected=body.selected, playhead=body.playhead)
         except (edits.EditError, llm.LLMUnavailable) as e:
             raise HTTPException(400, str(e))
         if result["changed"]:

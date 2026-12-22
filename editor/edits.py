@@ -10,7 +10,7 @@ from pathlib import Path
 
 from typing import Callable
 
-from editor import assets, history
+from editor import assets, history, picker
 from editor import music as music_mod
 from editor.job import Job
 from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
@@ -183,10 +183,11 @@ def add_overlay(job: Job, at_word: int, until_word: int, kind: str, query: str =
         else:
             if not ov.query:
                 raise EditError("Say what to search for (e.g. 'PlayStation' or 'RTX 5090 card').")
-            found = assets.fetch(job, ov)
+            found = assets.fetch(job, ov, keep=picker.pool())
             if not found:
                 raise EditError(f"No usable images found for '{ov.query}'. "
                                 "Try another search, or upload one.")
+            found = picker.ranked(job, ov, found, " ".join(w.shown for w in words if a - 8 <= w.id <= b + 4))
         ov.candidates = [x.id for x in found]
         ov.asset = found[0].id
 
@@ -243,9 +244,10 @@ def requery(job: Job, ov_id: str, query: str) -> EditPlan:
     with job.lock:
         ov = _overlay(job.load("plan.json", EditPlan), ov_id)
         kind_ov = ov.model_copy(update={"kind": "photo" if ov.kind == "image" else ov.kind})
-        found = assets.fetch(job, kind_ov, query)
+        found = assets.fetch(job, kind_ov, query, keep=picker.pool())
         if not found:
             raise EditError(f"No new usable images found for '{query}'.")
+        found = picker.ranked(job, kind_ov.model_copy(update={"query": query[:100]}), found)
 
         def fn(plan: EditPlan) -> None:
             o = _overlay(plan, ov_id)
@@ -390,6 +392,8 @@ def ui_state(job: Job) -> dict:
     zp = job.dir / "out" / f"{job.id}_export.zip"
     if zp.exists():
         out["export"] = {"mb": round(zp.stat().st_size / 1e6, 1)}
+    if job.has("chat.json"):
+        out["chat"] = job.load("chat.json", list)
     if job.has("review.json"):
         rv = job.load("review.json", dict)
         rv["frames"] = [f"/jobs/{job.id}/{f}" for f in rv.get("frames", [])]

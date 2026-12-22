@@ -17,7 +17,9 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from editor import cards, ff
+from PIL import Image
+
+from editor import cards, faces, ff
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Range, Role, Word
@@ -237,13 +239,19 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
         ci = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{length:.3f}", "-i",
                    card.relative_to(job.dir).as_posix())
         lab, nxt = g.label("ov"), g.label("vo")
+        # Keep clear of the speaker's head: move the card (and shrink it if there's little room).
+        with Image.open(card) as im:
+            card_h = im.height * scale
+        hooked = start < hook_until
+        want = H * 0.10 if ov.position == "top" and not hooked else H * 0.40 - card_h / 2
+        y, k = faces.place(card_h, want, faces.head(job, by_id, ps, start, end, W, H),
+                           safe_top=H * (0.24 if hooked else 0.05),
+                           captions_top=H * settings().captions.position_y - 70 * scale, gap=H * 0.008)
         out_fade = max(start, end - FADE_IN)
-        g.add(f"[{ci}:v]format=rgba,scale=iw*{scale:.4f}:-1,"
+        g.add(f"[{ci}:v]format=rgba,scale=iw*{scale * k:.4f}:-1,"
               f"fade=t=in:st={start:.3f}:d={FADE_IN}:alpha=1,"
               f"fade=t=out:st={out_fade:.3f}:d={FADE_IN}:alpha=1[{lab}]")
-        top = ov.position == "top" and start >= hook_until
-        y = f"{int(H * 0.10)}" if top else "main_h*0.40-overlay_h/2"
-        g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={y}:"
+        g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={int(y)}:"
               f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass[{nxt}]")
         cur = nxt
 

@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from editor import captions as cap
-from editor import history, llm, music, polish
+from editor import history, llm, loudness, music, polish
 from editor import plan as visual
 from editor.clean import clean, kept_ranges
 from editor.config import settings
@@ -32,7 +32,7 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
     if fresh:
         prev = None
     kt = keep_together if keep_together is not None else (prev.keep_together if prev else [])
-    ranges = snap(kept_ranges(words, clips), settings().video.fps)
+    ranges = snap(kept_ranges(words, clips, loudness.load(job, clips)), settings().video.fps)
     placed = place_words(words, ranges)
     plan = EditPlan(
         version=version,
@@ -136,6 +136,7 @@ def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, qu
     """Everything after transcription: clean, captions, visual plan, images, render, review."""
     job.set_status("processing", "clean", "Removing fillers, retakes and pauses")
     romanize_words(transcript.words, use_llm=use_llm)
+    loudness.tighten_words(transcript.words, loudness.load(job, clips))
     words = clean(transcript.words)
 
     keep_together: list[list[int]] = []

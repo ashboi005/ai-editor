@@ -320,35 +320,63 @@ def clean(words: list[Word]) -> list[Word]:
     return words
 
 
-def kept_ranges(words: list[Word], clips: list[Clip]) -> list[Range]:
-    """Turn kept words into source ranges, tightening long pauses and removing cut words."""
+def kept_ranges(words: list[Word], clips: list[Clip], loud: dict | None = None) -> list[Range]:
+    """Turn kept words into source ranges, tightening long pauses and removing cut words.
+    With `loud` (loudness per clip) cuts next to removed words land on the quietest instant, and
+    silences the word timings don't show are tightened too."""
     c = settings().clean
+    loud = loud or {}
     durations = {cl.id: cl.duration for cl in clips}
     ranges: list[Range] = []
     run: list[Word] = []
+    before: Word | None = None      # removed word right before the run, if any
 
-    def flush():
+    def flush(after: Word | None = None):
         if not run:
             return
-        start = max(0.0, run[0].start - c.pad)
-        end = min(durations.get(run[0].clip, run[-1].end + c.pad), run[-1].end + c.pad)
-        if ranges and ranges[-1].clip == run[0].clip and start <= ranges[-1].end:
-            ranges[-1].end = max(ranges[-1].end, end)
-        else:
-            ranges.append(Range(clip=run[0].clip, start=start, end=end))
+        first, last = run[0], run[-1]
+        lv = loud.get(first.clip)
+        start = max(0.0, first.start - c.pad)
+        end = min(durations.get(first.clip, last.end + c.pad), last.end + c.pad)
+        if lv and before is not None and before.clip == first.clip and first.start - before.end < 0.6:
+            start = max(0.0, lv.quietest(max(before.start, first.start - 0.2), first.start + 0.05, first.start - 0.05))
+        if lv and after is not None and after.clip == last.clip and after.start - last.end < 0.6:
+            end = lv.quietest(max(last.start + 0.05, last.end - 0.15), min(end, after.start + c.pad),
+                              min(last.end, after.start))
+        for s, e in _without_silences(start, end, lv, c):
+            if ranges and ranges[-1].clip == first.clip and s <= ranges[-1].end:
+                ranges[-1].end = max(ranges[-1].end, e)
+            else:
+                ranges.append(Range(clip=first.clip, start=s, end=e))
         run.clear()
 
     prev: Word | None = None
-    cut_between = False
+    removed: Word | None = None
     for w in words:
         if w.cut:
-            cut_between = True
+            if run and removed is None:
+                flush(after=w)
+            removed = w
             continue
-        if run and prev is not None and (
-            w.clip != prev.clip or cut_between or w.start - prev.end > c.max_gap
-        ):
+        if run and prev is not None and (w.clip != prev.clip or w.start - prev.end > c.max_gap):
             flush()
+        if not run:
+            before = removed
         run.append(w)
-        prev, cut_between = w, False
+        prev, removed = w, None
     flush()
     return [r for r in ranges if r.duration > 0.05]
+
+
+def _without_silences(start: float, end: float, lv, c) -> list[tuple[float, float]]:
+    """Split [start, end] at silences longer than max_gap, keeping `pad` of quiet on each side."""
+    out, cur = [], start
+    for a, b in (lv.silences if lv else []):
+        a, b = max(a, start), min(b, end)
+        if b - a <= max(c.max_gap, 2 * c.pad + 0.05):
+            continue
+        if a + c.pad > cur:
+            out.append((cur, a + c.pad))
+        cur = b - c.pad
+    out.append((cur, end))
+    return [(s, e) for s, e in out if e - s > 0.05]

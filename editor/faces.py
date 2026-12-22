@@ -1,0 +1,107 @@
+"""Where the speaker's head is, so pop-up cards never cover it.
+
+Each talk clip is sampled twice a second with OpenCV's bundled frontal-face detector (about 2 s
+per minute of video) and cached in faces.json. Boxes are fractions of the clip's own frame.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+
+from editor.job import Job
+from editor.models import Clip
+
+log = logging.getLogger(__name__)
+
+FPS = 2
+LONG_SIDE = 480
+NEAR_S = 2.0          # a face seen this close in time still counts (turned head, motion blur)
+HAIR = 0.2            # the detector's box starts at the forehead: extend it up by this much
+MIN_SCALE = 0.5       # never shrink a card below this
+
+Box = tuple[float, float, float, float]          # x0, y0, x1, y1
+
+
+def detect(path, width: int, height: int) -> list[tuple[float, Box]]:
+    """[(time, box as fractions of the frame)], biggest face per sampled frame."""
+    import cv2
+    import numpy as np
+    k = LONG_SIDE / max(width, height)
+    w, h = max(2, round(width * k)), max(2, round(height * k))
+    raw = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0",
+                          "-vf", f"fps={FPS},scale={w}:{h},format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    n = len(raw) // (w * h)
+    frames = np.frombuffer(raw[:n * w * h], np.uint8).reshape(n, h, w)
+    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    side = max(24, min(w, h) // 6)
+    hits = []
+    for i, f in enumerate(frames):
+        found = cascade.detectMultiScale(f, 1.1, 6, minSize=(side, side))
+        if len(found):
+            x, y, fw, fh = max(found, key=lambda b: b[2] * b[3])
+            hits.append((i / FPS, (float(x / w), float(y / h), float((x + fw) / w), float((y + fh) / h))))
+    # A lone hit with no other face around it in time is a false alarm.
+    return [a for a in hits if any(a is not b and abs(a[0] - b[0]) <= NEAR_S for b in hits)]
+
+
+def track(job: Job, clip: Clip) -> list[tuple[float, Box]]:
+    cache = job.load("faces.json", dict) if job.has("faces.json") else {}
+    if clip.id not in cache:
+        try:
+            cache[clip.id] = detect(job.dir / clip.media, clip.width, clip.height)
+        except Exception as e:  # noqa: BLE001 - only affects where cards sit, never fail a render
+            log.warning("Face detection skipped for %s: %s", clip.id, e)
+            return []
+        job.save("faces.json", cache)
+    return [(t, tuple(b)) for t, b in cache[clip.id]]
+
+
+def to_output(box: Box, clip: Clip, zoom: float, W: int, H: int) -> Box:
+    """Clip fractions -> output pixels, following render.frame() (centred crop or letterbox)."""
+    fit = min if clip.frame == "fitblur" else max
+    k = fit(W * zoom / clip.width, H * zoom / clip.height)
+    dx, dy = (W - clip.width * k) / 2, (H - clip.height * k) / 2
+    return (box[0] * clip.width * k + dx, box[1] * clip.height * k + dy,
+            box[2] * clip.width * k + dx, box[3] * clip.height * k + dy)
+
+
+def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: int, H: int) -> Box | None:
+    """The area the head covers (output pixels, hair included) while a card is up; None = no face."""
+    boxes = []
+    for p in pieces:
+        a, b = max(start, p.out_start), min(end, p.out_end)
+        if b <= a or (p.seg and p.seg.layout != "face"):
+            continue
+        clip = clips[p.clip]
+        s0, s1 = p.src_start + a - p.out_start, p.src_start + b - p.out_start
+        seen = track(job, clip)
+        hits = [x for t, x in seen if s0 - 0.5 <= t <= s1 + 0.5]
+        if not hits:
+            near = [(min(abs(t - s0), abs(t - s1)), x) for t, x in seen]
+            hits = [x for d, x in near if d <= NEAR_S]
+        zoom = max(1.0, min(1.4, p.seg.zoom)) if p.seg else 1.0
+        boxes += [to_output(x, clip, zoom, W, H) for x in hits]
+    if not boxes:
+        return None
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    tall = max(b[3] - b[1] for b in boxes)
+    return x0, y0 - HAIR * tall, x1, y1
+
+
+def place(card_h: float, want_y: float, face: Box | None, safe_top: float, captions_top: float,
+          gap: float) -> tuple[float, float]:
+    """(y, scale) for a centred card: as wanted if that's clear of the face, else just above the
+    head (shrunk if needed), else between chin and captions, whichever leaves it bigger."""
+    if face is None or want_y + card_h <= face[1] - gap or want_y >= face[3] + gap:
+        return want_y, 1.0
+    above = face[1] - gap - safe_top
+    below = captions_top - gap - (face[3] + gap)
+    ka, kb = min(1.0, above / card_h), min(1.0, below / card_h)
+    if ka >= 0.75 or ka >= kb:
+        k = max(MIN_SCALE, ka)
+        return max(safe_top, face[1] - gap - card_h * k), k
+    k = max(MIN_SCALE, kb)
+    return face[3] + gap, k

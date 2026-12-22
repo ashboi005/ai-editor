@@ -48,20 +48,28 @@ def total(ranges: list[Range]) -> float:
 
 
 def place_words(words: list[Word], ranges: list[Range]) -> list[Placed]:
-    """Output-time position of every kept word that falls inside a kept range."""
+    """Output-time position of every kept word: in the kept range it overlaps most, or the
+    closest one if its timing falls in a pause that was cut (within a second)."""
     offs = offsets(ranges)
     placed: list[Placed] = []
     for w in words:
         if w.cut:
             continue
-        mid = (w.start + w.end) / 2
+        best, best_score = None, -1.0
         for r, off in zip(ranges, offs):
-            if r.clip == w.clip and r.start <= mid <= r.end:
-                s = off + max(w.start, r.start) - r.start
-                e = off + min(w.end, r.end) - r.start
-                placed.append(Placed(w, s, max(e, s + 0.05)))
-                break
-    placed.sort(key=lambda p: p.start)
+            if r.clip != w.clip:
+                continue
+            score = min(w.end, r.end) - max(w.start, r.start)   # overlap; negative = distance
+            if score > best_score:
+                best, best_score = (r, off), score
+        if best is None:
+            continue
+        r, off = best
+        dur = r.end - r.start
+        s = min(max(w.start - r.start, 0.0), max(0.0, dur - 0.05))
+        e = min(max(w.end - r.start, s + 0.05), max(dur, s + 0.05))
+        placed.append(Placed(w, off + s, off + e))
+    placed.sort(key=lambda p: (p.start, p.word.id))
     return placed
 
 

@@ -276,7 +276,9 @@ def apply_ops(job: Job, ops: list[dict], label: str) -> list[str]:
                     next(c for c in clips if c.id == op["target"]).frame = op["text"]
             job.save("words.json", words)
             job.save("clips.json", clips)
-            plan_from_words(job, clips, words)
+            plan = plan_from_words(job, clips, words)
+            if edits.follow_retake(plan, words, {i for o in word_ops if o["op"] == "cut" for i in o["ids"]}):
+                job.save("plan.json", plan)
         for op in ops:
             if op["op"] in WORD_OPS:
                 continue

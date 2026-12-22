@@ -12,6 +12,7 @@ from typing import Callable
 
 from editor import assets, history, picker
 from editor import music as music_mod
+from editor.clean import norm
 from editor.job import Job
 from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.pipeline import latest_output, load_assets, plan_from_words
@@ -210,6 +211,37 @@ def _overlay(plan: EditPlan, ov_id: str) -> Overlay:
     if ov is None:
         raise EditError(f"No overlay {ov_id}")
     return ov
+
+
+FOLLOW_WORDS = 60   # how far after a cut line its card looks for the new take
+
+
+def follow_retake(plan: EditPlan, words: list[Word], cut: set[int]) -> list[str]:
+    """Cards whose whole line was just cut move to where the same thing is named again soon
+    after (the kept take), unless another card is already there. Returns the moved card ids."""
+    kept = [w for w in words if not w.cut]
+    kept_ids = {w.id for w in kept}
+    moved = []
+    for ov in plan.overlays:
+        span = [w for w in words if ov.at_word <= w.id <= ov.until_word]
+        if not any(w.id in cut for w in span) or any(w.id in kept_ids for w in span):
+            continue
+        asked = set(norm(ov.query).split())
+        names = {t for w in span for t in norm(w.shown).split() if len(t) > 1 and t in asked}
+        later = [w for w in kept if w.id > ov.until_word][:FOLLOW_WORDS]
+        others = [o for o in plan.overlays if o.id != ov.id and any(o.at_word <= i <= o.until_word for i in kept_ids)]
+        for n, w in enumerate(later):
+            here = later[n:n + max(3, min(len(span), 8))]
+            said = {t for x in here for t in norm(x.shown).split()}
+            if not names or not names <= said or not names & set(norm(w.shown).split()):
+                continue
+            stop = min((o.at_word for o in others if o.until_word >= w.id), default=None)
+            here = [x for x in here if stop is None or x.id < stop]
+            if here:
+                ov.at_word, ov.until_word = here[0].id, here[-1].id
+                moved.append(ov.id)
+            break
+    return moved
 
 
 def _with_overlay(overlays: list[Overlay], ov: Overlay) -> list[Overlay]:

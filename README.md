@@ -52,7 +52,7 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
 - **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
 - **Layouts:** change the type and media in place.
 - **Music:** on/off, track, mood, next track, level.
-- **AI review:** score, notes, one-click fixes, "Review edit" to run again.
+- **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
   - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "saare zooms hata do"

@@ -30,6 +30,8 @@ REDO_WORDS = REDO_STRONG | REDO_VERBS | set(
     "phir fir se again sorry ok okay let lets me ill i do it this that yeh ye ek baar bar nahi no ruko wait "
     "cut take over start one more time once main mein abhi and toh to chalo oops galat ho gaya from the top".split())
 REDO_MAX_WORDS = 8
+RESTART_VERBS = (REDO_VERBS - {"hai", "hain", "hoon", "hun", "hu"}) | {"start", "shuru", "record", "bolunga", "bolungi"}
+RESTART_LOOKAHEAD = 6
 ATTEMPT_MAX_WORDS = 40
 # Small talk right after a cue, before the new take: "sorry. It's ok."
 CHATTER = set("its it is ok okay all right haan han accha achha theek thik hai chalo one sec second wait "
@@ -226,6 +228,38 @@ def retake_score(a: Phrase, b: Phrase) -> float:
     return max(whole, prefix if opening_agrees else 0.0)
 
 
+def says_restart(p: Phrase) -> bool:
+    """The phrase contains "dobara start karte hain", "wapis bolta hoon", "let me start again"...
+    Also normal speech ("phone ko dobara start karo"), so only trusted between two similar takes."""
+    t = p.tokens
+    for i, x in enumerate(t):
+        if x in REDO_STRONG or (x in ("phir", "fir") and t[i + 1:i + 2] == ["se"]):
+            if any(y in RESTART_VERBS for y in t[i + 1:i + 4]):
+                return True
+        if x == "start" and t[i + 1:i + 2] and t[i + 1] in ("again", "over"):
+            return True
+    return False
+
+
+def cut_restart_talk(phrases: list[Phrase], i: int, threshold: float) -> bool:
+    """phrases[i] is said again after the speaker announced a restart: the first try and all the
+    talk up to the new take go."""
+    clip = phrases[i].words[0].clip
+    cue = False
+    for k in range(i + 1, min(len(phrases), i + 1 + RESTART_LOOKAHEAD)):
+        if phrases[k].words[0].clip != clip:
+            return False
+        if cue and len(phrases[i].tokens) >= 4 and retake_score(phrases[i], phrases[k]) >= threshold:
+            doomed = [w for q in phrases[i:k] for w in q.words]
+            if len(doomed) > ATTEMPT_MAX_WORDS:
+                return False
+            for w in doomed:
+                _cut(w, "retake")
+            return True
+        cue = cue or says_restart(phrases[k])
+    return False
+
+
 def mark_retakes(words: list[Word]) -> None:
     c = settings().clean
     phrases = split_phrases(words, c.phrase_pause)
@@ -281,6 +315,8 @@ def mark_retakes(words: list[Word]) -> None:
                 for w in phrases[i - 1].words:
                     _cut(w, "retake")
         if all(w.cut for w in p.words):
+            continue
+        if cut_restart_talk(phrases, i, threshold):
             continue
         best = 0.0
         for nxt in phrases[i + 1:i + 1 + lookahead]:

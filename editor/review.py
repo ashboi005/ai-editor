@@ -74,7 +74,8 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - hook: text = new hook (3-7 words, same language style).
 - layout: ids = [first, last word id], text = cutaway|split|bubble|face, target = media clip id ("" for face).
 - remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 impact" (impact | slow_in | slow_out | cut).  remove_zoom: ids = [first, last].
-- add_image: ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
+- add_image (searches the web for a new image; use it when a product, game, person, app or company is named with nothing on screen, at most 3 per review, never on words that already have a card): ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
+- move_image: target = card id, ids = [first, last word id] to show it on instead. When you cut a take that carries an image card, move the card to the same words in the take you keep; never remove a good image just because its line was cut.
 - swap_image / remove_image: target = card id.  search_image: target = card id, text = better search query.
 - music: text = mood | "next" | "off" | "on".  music_volume: text = dB like "-24".
 
@@ -86,7 +87,7 @@ Only report real problems; an empty list is fine. Use only ids that exist."""
 
 # Op kinds applied without asking. Everything else becomes a one-click suggestion.
 DEFAULT_AUTO = ["caption", "restore", "swap_image", "search_image", "remove_image",
-                "remove_layout", "layout", "hook"]
+                "move_image", "add_image", "remove_layout", "layout", "hook"]
 
 
 def cfg():
@@ -286,6 +287,11 @@ def _validated(job: Job, issues: list[dict]) -> list[dict]:
             bad += [o for g, _ in groups if any(o in bad for o in g) for o in g if o not in bad]
             ops = [o for o in ops if o not in bad]
             notes.append(f"Dropped {len(bad)} caption change(s) that didn't match their word.")
+        # A card on a line that this issue cuts isn't a bad image: it follows the line to the kept take.
+        gone = {i for o in ops if o["op"] == "cut" for i in o["ids"]} | {w.id for w in words if w.cut}
+        on_cut = {o.id for o in plan.overlays if set(range(o.at_word, o.until_word + 1)) <= gone}
+        if any(o["op"] == "cut" for o in ops):
+            ops = [o for o in ops if not (o["op"] == "remove_image" and o["target"] in on_cut)]
         out.append({"severity": it.get("severity", "low"), "kind": it.get("kind") or "other", "t": float(it.get("t") or 0),
                     "problem": str(it.get("problem", ""))[:300], "ops": ops,
                     "notes": notes, "applied": False})
@@ -333,8 +339,9 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
     if auto_apply if auto_apply is not None else c.get("auto_apply", True):
         allowed = set(c.get("auto_ops", DEFAULT_AUTO))
         cuts_ok = _safe_retake_cuts(job, issues) if c.get("auto_cut_retakes", True) else set()
+        crowded = _crowding_images(plan, issues)
         result["auto"] = apply_issues(
-            job, result, [i for i, it in enumerate(issues) if it["ops"] and all(
+            job, result, [i for i, it in enumerate(issues) if it["ops"] and i not in crowded and all(
                 o["op"] in allowed or (o["op"] == "cut" and i in cuts_ok) for o in it["ops"])],
             label="AI review fixes", save=False)
     job.save("review.json", result)
@@ -342,6 +349,23 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
 
 
 MAX_CUT_WORDS, MAX_CUT_SHARE = 40, 0.2
+MAX_NEW_IMAGES = 3
+
+
+def _crowding_images(plan: EditPlan, issues: list[dict]) -> set[int]:
+    """Issues whose new images would replace an existing card or be one too many: suggestions only."""
+    taken = [(o.at_word, o.until_word) for o in plan.overlays if o.asset]
+    out, count = set(), 0
+    for i, it in enumerate(issues):
+        new = [(o["ids"][0], o["ids"][-1]) for o in it["ops"] if o["op"] == "add_image"]
+        if not new:
+            continue
+        if count + len(new) > MAX_NEW_IMAGES or any(a <= d and c <= b for a, b in new for c, d in taken):
+            out.add(i)
+            continue
+        count += len(new)
+        taken += new
+    return out
 
 
 def _safe_retake_cuts(job: Job, issues: list[dict]) -> set[int]:

@@ -46,7 +46,7 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
   - **X** cut, **R** restore, **E** edit caption, **Ctrl+Z** undo
 - **With words selected:**
   - show a screenshot or recording full-screen, split, or with a face bubble
-  - zoom in
+  - zoom: impact (fast punch-in), slow push in / pull out, or instant; Remove zoom takes it away
   - add a logo, a web photo, one of your screenshots, or an image from your computer
 - **Your own images:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
 - **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
@@ -55,7 +55,7 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
 - **AI review:** score, notes, one-click fixes, "Review edit" to run again.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
-  - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam"
+  - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "saare zooms hata do"
   - it knows every take, including the cut ones: "I said the setup line three times, keep the second one"
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
 - **Render final** gives the 1080×1920 MP4.

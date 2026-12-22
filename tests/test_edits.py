@@ -103,16 +103,19 @@ def test_ai_visual_ops_one_undo_step_and_failures_reported(job, monkeypatch):
     clips = CLIPS + [Clip(id="c3", src="shot.png", role=Role.still, width=1280, height=720, media="x.png")]
     job.save("clips.json", clips)
     monkeypatch.setattr(edits.assets, "fetch", lambda *a, **k: [])  # web search finds nothing
+    kept = [w.id for w in words_of(job) if not w.cut and w.id > 7]
+    gone = next(w.id for w in words_of(job) if w.cut)
     ops = [{"op": "layout", "ids": [3, 5], "text": "cutaway", "target": "c3"},
-           {"op": "zoom", "ids": [8, 9], "text": "1.15"},
+           {"op": "zoom", "ids": kept[:2], "text": "1.15"},
+           {"op": "zoom", "ids": [gone], "text": "1.2 impact"},
            {"op": "add_image", "ids": [10, 11], "text": "PlayStation", "target": "logo"},
            {"op": "hook", "text": "Hi"}]
     good, notes = validate(ops, {w.id for w in words_of(job)}, {"c1", "c2", "c3"},
                            media_ids={"c3"}, still_ids={"c3"})
-    assert len(good) == 4 and not notes
+    assert len(good) == 5 and not notes
     v0 = job.load("plan.json", EditPlan).version
     notes = apply_ops(job, good, "AI: visuals")
-    assert any("No usable images" in n for n in notes)
+    assert any("No usable images" in n for n in notes) and any("aren't in the video" in n for n in notes)
     plan = job.load("plan.json", EditPlan)
     assert [(s.layout, s.zoom) for s in plan.segments] == [("cutaway", 1.0), ("face", 1.15)]
     assert plan.hook_text == "Hi" and plan.version > v0

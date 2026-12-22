@@ -14,19 +14,21 @@ from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image
 
 from editor import cards, faces, ff, loudness
 from editor import music as music_mod
+from editor import zoom as zooming
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Range, Role, Word
 from editor.timeline import Piece, overlay_window, pieces, place_words, total
+from editor.zoom import Zoom
 
-SPLIT_TOP = 0.55        # share of the frame the screen gets in "split"
+SPLIT_TOP = zooming.SPLIT_TOP
 BUBBLE_SIZE = 0.36      # bubble diameter as a share of frame width
 BUBBLE_BOTTOM = 0.05    # gap under the bubble as a share of frame height
 FADE_IN = 0.18
@@ -68,21 +70,23 @@ class Graph:
         self.parts.append(part)
 
 
-def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: float = 1.0) -> str:
+def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = None, fps: int = 30) -> str:
     """Fit stream `src` into w x h. mode: fill (crop) | fitblur (letterbox over blur). Returns label."""
     out = g.label("fr")
-    zw, zh = _even(w * zoom), _even(h * zoom)
     if mode == "fitblur":
         bg, fg, bgb, fgs = (g.label(x) for x in ("bg", "fg", "bgb", "fgs"))
         bw, bh = _even(w / 4), _even(h / 4)
         g.add(f"[{src}]split=2[{bg}][{fg}]")
         g.add(f"[{bg}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
               f"gblur=sigma=10,scale={w}:{h},eq=brightness=-0.06[{bgb}]")
-        g.add(f"[{fg}]scale={zw}:{zh}:force_original_aspect_ratio=decrease,"
-              f"crop='min(iw,{w})':'min(ih,{h})'[{fgs}]")
+        g.add(f"[{fg}]scale={w}:{h}:force_original_aspect_ratio=decrease[{fgs}]")
         g.add(f"[{bgb}][{fgs}]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
     else:
-        g.add(f"[{src}]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1[{out}]")
+        g.add(f"[{src}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1[{out}]")
+    if zoom is not None:
+        zoomed = g.label("zm")
+        g.add(f"[{out}]format=yuv420p,{zoom.filters(w, h, fps)},setsar=1[{zoomed}]")
+        return zoomed
     return out
 
 
@@ -184,9 +188,12 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
     D = _even(W * BUBBLE_SIZE)
     cards_dir = job.dir / "cards"
     concat_in = []
+    moves = {s.id: zooming.for_segment(job, s, ps, by_id, W, H, fps) for s in plan.segments}
     for i, p in enumerate(ps):
         lay = layouts[i]
-        zoom = max(1.0, min(1.4, p.seg.zoom)) if p.seg else 1.0
+        zoom = moves.get(p.seg.id) if p.seg else None
+        if zoom is not None:
+            zoom = replace(zoom, first=round((p.out_start - p.seg_out_start) * fps))
         talk = by_id[p.clip]
         tv = None
         if i in talk_v:
@@ -194,17 +201,17 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
             g.add(f"[{talk_v[i]}]trim=start={p.src_start:.4f}:duration={p.duration:.4f},"
                   f"setpts=PTS-STARTPTS[{tv}]")
         if lay == "face":
-            v = frame(g, tv, W, H, talk.frame, zoom)
+            v = frame(g, tv, W, H, talk.frame, zoom, fps)
         elif lay == "cutaway":
-            v = frame(g, media_v[i], W, H, _media_mode(media_clip(p)), zoom)
+            v = frame(g, media_v[i], W, H, _media_mode(media_clip(p)), zoom, fps)
         elif lay == "split":
             ht = _even(H * SPLIT_TOP)
-            top = frame(g, media_v[i], W, ht, "fitblur", zoom)
+            top = frame(g, media_v[i], W, ht, "fitblur", zoom, fps)
             bot = frame(g, tv, W, H - ht, "fill")
             v = g.label("sp")
             g.add(f"[{top}][{bot}]vstack=inputs=2[{v}]")
         else:  # bubble
-            bg = frame(g, media_v[i], W, H, "fitblur", zoom)
+            bg = frame(g, media_v[i], W, H, "fitblur", zoom, fps)
             face = frame(g, tv, D, D, "fill")
             mask_png = cards.circle_mask(D, cards_dir / f"mask_{D}.png")
             ring_png = cards.ring(D, max(3, D // 60), cards_dir / f"ring_{D}.png")

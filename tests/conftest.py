@@ -57,3 +57,9 @@ def no_gemini_vision(monkeypatch):
     def off(*a, **k):
         raise llm.LLMUnavailable("off in tests")
     monkeypatch.setattr(llm, "gemini_vision", off)
+
+
+@pytest.fixture(autouse=True)
+def own_music_folder(monkeypatch, tmp_path_factory):
+    """Tests never read or change the user's music library."""
+    monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path_factory.mktemp("no-music")))

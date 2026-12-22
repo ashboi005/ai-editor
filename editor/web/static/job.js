@@ -12,6 +12,7 @@ let busy = false;           // a request is in flight
 const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], ["clean", "Removing fillers & retakes"],
                 ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
                 ["assets", "Finding images"], ["render", "Rendering preview"], ["review", "AI review"]];
+const ZOOM_NAMES = { cut: "instant", impact: "impact", slow_in: "slow in", slow_out: "slow out" };
 const LAYOUT_NAMES = { cutaway: "full-screen media", split: "split", bubble: "face bubble", face: "zoom" };
 
 document.title = `Edit · ${JOB}`;
@@ -135,6 +136,12 @@ function jumpTo(wordId) {
   if (w && !previewStale()) { video.currentTime = w.t + 0.01; }
 }
 
+function zoomSelect(s) {
+  return `<select data-segzoom="${esc(s.id)}" title="How the zoom moves">${Object.entries(ZOOM_NAMES).map(([k, v]) =>
+    `<option value="${k}" ${k === s.zoom_style ? "selected" : ""}>${v} zoom ×${s.zoom.toFixed(2)}</option>`).join("")}
+    ${s.layout === "face" ? "" : '<option value="off">no zoom</option>'}</select>`;
+}
+
 function renderSegments() {
   const box = $("#segments");
   if (!S.segments) { box.innerHTML = ""; return; }
@@ -142,12 +149,12 @@ function renderSegments() {
     <div class="item">
       <span class="badge l-${s.layout}">${esc(s.id)}</span>
       <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
-      ${s.layout === "face" ? `<span class="muted">zoom ×${s.zoom.toFixed(2)}</span>` : `
+      ${s.layout === "face" ? zoomSelect(s) : `
         <select data-seglay="${esc(s.id)}" title="Layout">${["cutaway", "split", "bubble"].map(l =>
           `<option value="${l}" ${l === s.layout ? "selected" : ""}>${LAYOUT_NAMES[l]}</option>`).join("")}</select>
         <select data-segmedia="${esc(s.id)}" title="What to show">${(S.clips || []).filter(c => c.role !== "talk").map(c =>
           `<option value="${esc(c.id)}" ${c.id === s.media ? "selected" : ""}>${esc(c.id)} · ${esc(c.name)}</option>`).join("")}</select>
-        ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}`}
+        ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}${s.zoom > 1 ? zoomSelect(s) : ""}`}
       <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
     </div>`).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
 }
@@ -440,7 +447,10 @@ $("#blay").onclick = () => {
   mutate("/segments", { from_word: span[0], to_word: span[1], layout, media: layout === "face" ? null : $("#laymedia").value });
 };
 $("#bzoom").onclick = () => {
-  const span = selSpan(); if (span) mutate("/segments", { from_word: span[0], to_word: span[1], layout: "face", zoom: 1.15 });
+  const span = selSpan(); if (span) mutate("/zoom", { from_word: span[0], to_word: span[1], zoom: +$("#zamount").value, style: $("#zstyle").value });
+};
+$("#bzoomoff").onclick = () => {
+  const span = selSpan(); if (span) mutate("/zoom", { from_word: span[0], to_word: span[1], zoom: 1 });
 };
 $("#bov").onclick = async () => {
   const span = selSpan(); if (!span) return;
@@ -532,6 +542,12 @@ document.addEventListener("change", async e => {
       if (!r.ok) throw new Error(data.detail || r.statusText);
       setState(data);
     } catch (err) { showBanner(err.message, true); }
+  }
+  if (e.target.dataset?.segzoom) {
+    const s = S.segments.find(x => x.id === e.target.dataset.segzoom), v = e.target.value;
+    if (s) mutate("/zoom", { from_word: s.from_word, to_word: s.to_word, zoom: v === "off" ? 1 : s.zoom,
+                             style: v === "off" ? "cut" : v, at: s.zoom_at ? s.zoom_at.join(",") : "" });
+    return;
   }
   const sl = e.target.dataset?.seglay || e.target.dataset?.segmedia;
   if (sl) {

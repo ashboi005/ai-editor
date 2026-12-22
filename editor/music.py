@@ -111,13 +111,14 @@ def start_for(t: Track, length: float, rng=None) -> float:
         return 0.0
     bar = 4 * 60 / t.bpm if t.bpm > 0 else 2.0
     try:
-        x, rate = _decode(music_dir() / t.file, seconds=t.duration + 1)
+        usable = min(t.duration, max(LISTEN_S, length + 60))
+        x, rate = _decode(music_dir() / t.file, seconds=usable + 1)
         n = len(x) // rate
         db = 20 * np.log10(np.sqrt((x[:n * rate].reshape(n, rate) ** 2).mean(axis=1)) + 1e-5)
     except Exception:  # noqa: BLE001 - unreadable file: rendering reports it, the start doesn't matter
         return 0.0
     scored = []
-    for k in range(int((t.duration - length - 2) / bar) + 1):
+    for k in range(int((usable - length - 2) / bar) + 1):
         part = db[int(k * bar):int(k * bar + length)]
         if len(part):
             # The weak moments decide (that's where music "disappears"), then the overall level.
@@ -193,17 +194,19 @@ def estimate_bpm(samples, rate: int) -> float:
     return round(bpm, 1)
 
 
+LISTEN_S = 600.0   # long mixes: only the first 10 minutes are measured and used
+
+
 def measure_lufs(path: Path, start: float = 0.0, length: float | None = None) -> float:
     import re
     import subprocess
-    part = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length else []
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", *part, "-i", str(path), "-af",
-                        "loudnorm=print_format=json", "-f", "null", "-"],
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-ss", f"{start:.3f}",
+                        "-t", f"{min(length or LISTEN_S, LISTEN_S):.3f}", "-i", str(path), "-map", "0:a:0",
+                        "-af", "ebur128", "-f", "null", "-"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    m = re.search(r'"input_i"\s*:\s*"(-?[\d.]+|-inf)"', r.stderr)
-    if not m or m.group(1) == "-inf":
-        return -14.0
-    return float(m.group(1))
+    found = re.findall(r"I:\s+(-?[\d.]+|-inf|nan) LUFS", r.stderr)
+    level = float(found[-1]) if found else float("-inf")
+    return level if level > -69 else -14.0
 
 
 def guess_mood(rel: Path) -> str:

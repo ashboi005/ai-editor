@@ -70,6 +70,14 @@ class LayoutBody(BaseModel):
     synced: bool | None = None
 
 
+class ZoomBody(BaseModel):
+    from_word: int
+    to_word: int
+    zoom: float = 1.2       # 1.0 removes zooms on these words
+    style: str = "impact"
+    at: str = ""            # "" = the face, or "center", "top left", "0.7,0.3"
+
+
 class OverlayBody(BaseModel):
     at_word: int
     until_word: int
@@ -314,6 +322,10 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def post_segment(job_id: str, body: LayoutBody):
         return edit(get_job(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
                     media=body.media, zoom=body.zoom, media_start=body.media_start, synced=body.synced)
+
+    @app.post("/api/jobs/{job_id}/zoom")
+    def post_zoom(job_id: str, body: ZoomBody):
+        return edit(get_job(job_id), edits.set_zoom, body.from_word, body.to_word, body.zoom, body.style, body.at)
 
     @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
     def delete_segment(job_id: str, seg_id: str):

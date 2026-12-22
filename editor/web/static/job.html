@@ -107,7 +107,22 @@
             </select>
             <select id="laymedia" title="Which screenshot / recording to show"></select>
             <button id="blay">Apply</button>
-            <button id="bzoom" title="Moves the camera slightly closer to your face on these words, for emphasis">Zoom in on me</button>
+          </span>
+          <span class="grp"><b class="glabel" title="Moves the camera closer while you say these words">Zoom</b>
+            <select id="zstyle" title="How the zoom moves">
+              <option value="impact">Impact (fast punch-in)</option>
+              <option value="slow_in">Slow push in</option>
+              <option value="slow_out">Slow pull out</option>
+              <option value="cut">Instant</option>
+            </select>
+            <select id="zamount" title="How much">
+              <option value="1.1">Subtle</option>
+              <option value="1.2" selected>Normal</option>
+              <option value="1.35">Strong</option>
+              <option value="1.6">Extreme</option>
+            </select>
+            <button id="bzoom">Zoom in</button>
+            <button id="bzoomoff" title="Take zooms on these words away">Remove zoom</button>
           </span>
           <span class="grp"><b class="glabel" title="A small picture that pops up while you say these words">Pop-up image</b>
             <select id="ovkind" title="Kind of image card">

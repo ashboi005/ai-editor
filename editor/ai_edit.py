@@ -8,6 +8,7 @@ is applied, and the whole request is one undo step.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -17,13 +18,14 @@ from editor.clean import split_phrases
 from editor.config import settings
 from editor.edits import FRAMES, EditError, _load
 from editor.job import Job
-from editor.models import LAYOUTS, EditPlan, Role
+from editor.models import LAYOUTS, ZOOM_STYLES, EditPlan, Role
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.timeline import place_words, total
+from editor.zoom import MAX_ZOOM, parse_focus
 
 log = logging.getLogger(__name__)
 
-OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_layout",
+OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
        "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
@@ -61,7 +63,11 @@ Words:
 Picture:
 - frame: how a talk clip is framed. target = clip id, text = "fill" (crop) or "fitblur" (whole frame over blur).
 - layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words).
-- zoom: punch-in on the speaker. ids = [first, last], text = zoom factor like "1.15" (1.05-1.3).
+- zoom: zoom the picture while words are spoken. ids = [first, last word id]. text = "<factor> <style>", target = where to zoom.
+  factor: 1.1 subtle, 1.2 normal, 1.35 strong, up to 2.5 to crop in on a detail. style: impact = fast punch-in with energy ("impact zoom", "punch in", "zoom on this word") | slow_in = slow push in over the words | slow_out = starts close, slowly pulls out | cut = jumps in instantly and holds (also for "crop to ...").
+  target: "" = the speaker's face | "center" | "top left", "bottom right" etc. | "x,y" = the point to bring to the middle, as fractions of the picture itself from its top left, e.g. "0.75,0.3" (look at the preview frames to find it; blurred bars around a landscape video don't count as picture). Works on the speaker and on screenshots/recordings shown on those words; the layout stays.
+  Impact zooms work best on 1-6 words, slow ones on a whole sentence. Requesting a zoom where one exists replaces it. Asked for several ("zoom on the important words"), choose the most emphatic moments, at most one every ~5 s.
+- remove_zoom: take zooms away. ids = [first, last word id] of the stretch; for "remove all zooms" use the first and last word id of the transcript. Screenshots and recordings stay on screen.
 - remove_layout: target = layout id (s1, s2...).
 Image cards (small pictures that pop up):
 - add_image: ids = [first, last word id while it shows], target = "logo" (brand logo, text = brand name only; several logos in one card: comma-separated, "OpenAI, Claude, Gemini") or "photo" (text = specific image search like "PS6 console render") or a screenshot clip id (text = "").
@@ -72,7 +78,7 @@ Image cards (small pictures that pop up):
 Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
-- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
+- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations other than zooms, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
 Takes: creators record the same line several times. "Lines as recorded" lists everything that was said in recording order, including lines that are CUT, so takes of one line sit near each other with similar wording. For "keep the second take instead of the third":
 1. Find all takes of that line (count only real attempts, in recorded order; broken-off ones and "sorry"/"cancel"/"retake" remarks are not good takes, but the creator may count them, so go by their description).
@@ -102,7 +108,8 @@ def _context(job: Job) -> str:
         f"file={Path(c.src).name}" + (f" note={c.note}" if c.note else "") for c in clips)
     seg_lines = "\n".join(
         f"{s.id}: words {s.from_word}-{s.to_word} {s.layout}"
-        + (f" media={s.media}" if s.media else "") + (f" zoom={s.zoom:g}" if s.zoom > 1 else "")
+        + (f" media={s.media}" if s.media else "")
+        + (f" zoom={s.zoom:g} {s.zoom_style} at={s.zoom_at or 'face'}" if s.zoom > 1 else "")
         for s in plan.segments) or "(none)"
     ov_lines = "\n".join(
         f"{o.id}: words {o.at_word}-{o.until_word} {o.kind} query='{o.query}' "
@@ -156,12 +163,20 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
         elif kind == "layout" and ids and text in LAYOUTS and (text == "face" or target in media_ids):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
         elif kind == "zoom" and ids:
-            try:
-                z = float(text)
-            except ValueError:
+            m = re.search(r"\d+(\.\d+)?", text)
+            if not m:
                 notes.append("Skipped a zoom without a number.")
                 continue
-            good.append({"op": kind, "ids": [min(ids), max(ids)], "text": f"{max(1.0, min(1.3, z)):.2f}"})
+            factor = float(m.group()) / (100 if float(m.group()) >= 100 else 1)   # "120%" -> 1.2
+            style = next((x for x in ZOOM_STYLES if x in text.lower().replace(" ", "_").replace("-", "_")), "cut")
+            try:
+                parse_focus(target)
+            except ValueError:
+                target = ""
+            good.append({"op": kind, "ids": [min(ids), max(ids)], "target": target,
+                         "text": f"{max(1.05, min(MAX_ZOOM, factor)):.2f} {style}"})
+        elif kind == "remove_zoom" and ids:
+            good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "remove_layout" and target in seg_ids:
             good.append({"op": kind, "target": target})
         elif kind == "add_image" and ids and ((target in ("logo", "photo") and text) or target in still_ids):
@@ -197,7 +212,10 @@ def _apply_one(job: Job, op: dict) -> None:
     elif kind == "layout":
         edits.set_layout(job, *op["ids"], text, media=target or None)
     elif kind == "zoom":
-        edits.set_layout(job, *op["ids"], "face", zoom=float(text))
+        factor, style = text.split()
+        edits.set_zoom(job, *op["ids"], float(factor), style, target)
+    elif kind == "remove_zoom":
+        edits.set_zoom(job, *op["ids"], 1.0)
     elif kind == "remove_layout":
         edits.remove_segment(job, target)
     elif kind == "add_image":

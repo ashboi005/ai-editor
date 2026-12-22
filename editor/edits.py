@@ -13,10 +13,11 @@ from typing import Callable
 from editor import assets, history, picker
 from editor import music as music_mod
 from editor.job import Job
-from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.roman import romanize
 from editor.timeline import place_words, total
+from editor.zoom import MAX_ZOOM, parse_focus
 
 FRAMES = {"fill", "fitblur"}
 OVERLAY_KINDS = {"logo", "photo", "image"}
@@ -137,6 +138,62 @@ def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str |
         plan.segments = sorted(segs, key=lambda s: s.from_word)
     what = layout if layout != "face" or zoom == 1.0 else f"zoom {zoom:.2f}"
     return edit_plan(job, label or f"Layout {what} on words {a}-{b}", fn)
+
+
+def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "cut", at: str = "",
+             label: str | None = None) -> EditPlan:
+    """Zoom while words from_word..to_word are spoken; zoom 1.0 removes zooms there. Screenshots
+    and recordings shown on those words stay and are zoomed too."""
+    if style not in ZOOM_STYLES:
+        raise EditError(f"Unknown zoom style '{style}' (use {', '.join(ZOOM_STYLES)})")
+    try:
+        point = parse_focus(at)
+    except ValueError as e:
+        raise EditError(str(e))
+    a, b = sorted((int(from_word), int(to_word)))
+    _, words = _load(job)
+    if not any(a <= w.id <= b and not w.cut for w in words):
+        raise EditError("Those words aren't in the video.")
+    zoom = max(1.0, min(MAX_ZOOM, float(zoom or 1.0)))
+    look = {"zoom": zoom, "zoom_style": style if zoom > 1 else "cut", "zoom_at": point if zoom > 1 else None}
+
+    def fn(plan: EditPlan) -> None:
+        # Removing: only zoomed stretches are touched, other layouts stay exactly as they are.
+        others = [s for s in plan.segments if zoom == 1.0 and s.zoom <= 1]
+        old = [s for s in plan.segments if s not in others]
+        if zoom == 1.0 and not any(s.zoom > 1 and s.from_word <= b and s.to_word >= a for s in old):
+            raise EditError("There's no zoom on those words.")
+        start = {p.word.id: p.start for p in place_words(words, plan.ranges)}
+
+        def began(first: int, last: int) -> float | None:
+            return next((start[i] for i in range(first, last + 1) if i in start), None)
+
+        segs, free = _clear_range(old, a, b), a
+        for s in segs:   # recordings must go on where they were, not restart after the zoomed part
+            src = next((o for o in old if o.media and o.from_word < s.from_word and s.to_word <= o.to_word), None)
+            if src and s.from_word > b and src.from_word < s.from_word:
+                t0, t1 = began(src.from_word, src.to_word), began(s.from_word, s.to_word)
+                s.media_start = src.media_start + (t1 - t0 if t0 is not None and t1 is not None else 0.0)
+
+        def add(first: int, last: int, base: Segment | None) -> None:
+            if first > last or (base is None and zoom == 1.0):
+                return
+            new = (base or Segment(id="", from_word=first, to_word=last)).model_copy(
+                update={**look, "id": _next_id("s", [x.id for x in plan.segments + segs]), "from_word": first, "to_word": last})
+            if base is not None and first > base.from_word:
+                t0, t1 = began(base.from_word, base.to_word), began(first, last)
+                new.media_start = base.media_start + (t1 - t0 if t0 is not None and t1 is not None else 0.0)
+            segs.append(new)
+        for s in sorted((s for s in old if s.layout != "face" and s.from_word <= b and s.to_word >= a),
+                        key=lambda s: s.from_word):
+            first, last = max(a, s.from_word), min(b, s.to_word)
+            add(free, first - 1, None)
+            add(first, last, s)
+            free = last + 1
+        add(free, b, None)
+        plan.segments = sorted(others + segs, key=lambda s: s.from_word)
+    what = f"Zoom {zoom:g}x ({style})" if zoom > 1 else "Remove zoom"
+    return edit_plan(job, label or f"{what} on words {a}-{b}", fn)
 
 
 def remove_segment(job: Job, seg_id: str) -> EditPlan:

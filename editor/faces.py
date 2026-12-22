@@ -11,6 +11,7 @@ import subprocess
 
 from editor.job import Job
 from editor.models import Clip
+from editor.zoom import for_segment
 
 log = logging.getLogger(__name__)
 
@@ -81,8 +82,11 @@ def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: 
         if not hits:
             near = [(min(abs(t - s0), abs(t - s1)), x) for t, x in seen]
             hits = [x for d, x in near if d <= NEAR_S]
-        zoom = max(1.0, min(1.4, p.seg.zoom)) if p.seg else 1.0
-        boxes += [to_output(x, clip, zoom, W, H) for x in hits]
+        here = [to_output(x, clip, 1.0, W, H) for x in hits]
+        move = for_segment(job, p.seg, pieces, clips, W, H, 30)
+        # Zoomed: stay clear of the head at full zoom, and before the move gets there.
+        boxes += here + [move.box(b, W, H) for b in here] if move and move.style != "cut" else \
+            [move.box(b, W, H) for b in here] if move else here
     if not boxes:
         return None
     x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)

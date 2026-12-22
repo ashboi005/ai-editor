@@ -77,6 +77,9 @@ class Range(BaseModel):
 LAYOUTS = ("face", "cutaway", "split", "bubble")
 
 
+ZOOM_STYLES = ("cut", "impact", "slow_in", "slow_out")
+
+
 class Segment(BaseModel):
     """A layout applied over the words from_word..to_word (inclusive)."""
 
@@ -87,7 +90,9 @@ class Segment(BaseModel):
     media: str | None = None     # clip id of the b-roll / screenshot shown (not for "face")
     media_start: float = 0.0     # where in the b-roll to start (ignored when synced)
     synced: bool = False         # follow the talk clip's cuts using Clip.sync_offset
-    zoom: float = 1.0            # punch-in on the main picture (1.0 = none)
+    zoom: float = 1.0            # zoom on the main picture (1.0 = none)
+    zoom_style: str = "cut"      # cut | impact | slow_in | slow_out (see zoom.py)
+    zoom_at: list[float] | None = None  # [x, y] of the point to zoom to (0-1); None = the face
 
 
 class Overlay(BaseModel):

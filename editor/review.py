@@ -73,7 +73,7 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - caption: ids = [one word id], text = corrected caption for that word ("" hides it: use for stray fragments of a word the transcriber split, after putting the full word on one id).
 - hook: text = new hook (3-7 words, same language style).
 - layout: ids = [first, last word id], text = cutaway|split|bubble|face, target = media clip id ("" for face).
-- remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.15".
+- remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 impact" (impact | slow_in | slow_out | cut).  remove_zoom: ids = [first, last].
 - add_image: ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
 - swap_image / remove_image: target = card id.  search_image: target = card id, text = better search query.
 - music: text = mood | "next" | "off" | "on".  music_volume: text = dB like "-24".

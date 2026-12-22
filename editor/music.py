@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -206,6 +208,47 @@ def scan(progress=print) -> list[Track]:
                          energy=energy, bpm=bpm, lufs=round(lufs, 1), duration=round(dur, 2)))
     save_manifest(out)
     return out
+
+
+_refresh_lock = threading.Lock()
+_unreadable: set[tuple[str, float]] = set()   # (file, mtime) that failed to measure: don't retry each time
+
+
+def refresh() -> list[Track]:
+    """The library, after picking up files dropped into (or deleted from) the music folder."""
+    root = music_dir()
+    with _refresh_lock:
+        known = {t.file for t in load_manifest()}
+        there, new = set(), []
+        for p in root.rglob("*"):
+            if p.suffix.lower() not in AUDIO_EXT or not p.is_file():
+                continue
+            key, mtime = p.relative_to(root).as_posix(), p.stat().st_mtime
+            there.add(key)
+            # A file touched just now may still be copying; the next look picks it up.
+            if key not in known and (key, mtime) not in _unreadable and time.time() - mtime > 2:
+                new.append((key, mtime))
+        if not new and known <= there:
+            return load_manifest()
+        tracks = scan(progress=lambda m: None)
+        have = {t.file for t in tracks}
+        _unreadable.update(k for k in new if k[0] not in have)
+        return tracks
+
+
+def find(name: str) -> Track | None:
+    """A track by file name or title, tolerating partial names ("desert chant")."""
+    from rapidfuzz import fuzz
+    want = name.strip().lower()
+    tracks = [t for t in load_manifest() if (music_dir() / t.file).exists()]
+    exact = next((t for t in tracks if want in (t.file.lower(), t.title.lower())), None)
+    if exact or len(want) < 4:
+        return exact
+
+    def score(t: Track) -> float:
+        return max(fuzz.partial_ratio(want, s.lower()) for s in (t.title, Path(t.file).stem))
+    best = max(tracks, key=score, default=None)
+    return best if best and score(best) >= 85 else None
 
 
 def update_track(file: str, **fields) -> Track:

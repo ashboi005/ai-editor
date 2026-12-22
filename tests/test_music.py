@@ -52,3 +52,28 @@ def test_pick_matches_mood_avoids_recent_and_aligns_to_bars(lib):
 def test_resolve_missing_track_is_none(lib):
     assert music.resolve(Music(track="nope.mp3")) is None
     assert music.resolve(Music(enabled=False, track="x")) is None
+
+
+def test_new_files_are_noticed_without_a_manual_scan(lib):
+    import os
+    import time
+    n = len(music.scan(progress=lambda m: None))
+    assert n == 2
+    song, broken = lib / "Dune_ Desert Chant - Hans Zimmer _ 128k.wav", lib / "broken.mp3"
+    tone(song, 0.5)
+    broken.write_bytes(b"not audio")
+    assert len(music.refresh()) == n                        # just written: maybe still copying
+    for f in (song, broken):
+        os.utime(f, (time.time() - 10,) * 2)
+    assert len(music.refresh()) == n + 1
+    scans = []
+    real, music.scan = music.scan, lambda **k: scans.append(1) or real(**k)
+    try:
+        music.refresh()                                     # the broken file isn't measured again and again
+        assert scans == []
+    finally:
+        music.scan = real
+    assert music.find("desert chant").file == song.name and music.find(song.name).file == song.name
+    assert music.find("bollywood party") is None
+    song.unlink()
+    assert len(music.refresh()) == n

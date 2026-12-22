@@ -57,3 +57,20 @@ def test_followups_see_earlier_messages_and_questions_change_nothing(job, monkey
     ai_edit.ai_edit(job, "the intro")
     assert "keep the other one" in sent[0] and "Which line do you mean?" in sent[0]
     assert len(ai_edit.chat(job)) == 2
+
+
+def test_song_can_be_picked_by_name(job, monkeypatch, tmp_path):
+    from editor import music
+    monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path / "m"))
+    for f in ("Desert Chant - Hans Zimmer.mp3", "party.mp3"):
+        (music.music_dir() / f).write_bytes(b"x")
+    music.save_manifest([music.Track(file="party.mp3", mood="hype", duration=60),
+                         music.Track(file="Desert Chant - Hans Zimmer.mp3", duration=60)])
+    sent = answer(monkeypatch, {"op": "music", "text": "desert chant"})
+    r = ai_edit.ai_edit(job, "add the music I put in the folder")
+    assert "- Desert Chant - Hans Zimmer.mp3 (mood unsorted" in sent[0]
+    m = job.load("plan.json", EditPlan).music
+    assert r["changed"] and m.enabled and m.track == "Desert Chant - Hans Zimmer.mp3"
+    answer(monkeypatch, {"op": "music", "text": "hype"})
+    ai_edit.ai_edit(job, "something hype")
+    assert job.load("plan.json", EditPlan).music.track == "party.mp3"

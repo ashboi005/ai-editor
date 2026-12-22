@@ -186,7 +186,7 @@ function renderMusic() {
   const m = S.music || { enabled: false, volume_db: -20 };
   const lib = S.library || [];
   if (!lib.length) {
-    box.innerHTML = '<div class="muted">Music library is empty. Put tracks in the <code>music</code> folder on the Predator and run <code>uv run python -m editor music scan</code>.</div>';
+    box.innerHTML = '<div class="muted">Music library is empty. Add tracks on the home page, or put them in the <code>music</code> folder on the Predator and refresh.</div>';
     return;
   }
   const moods = [...new Set(lib.map(t => t.mood))].sort();

@@ -298,7 +298,7 @@ def remove_overlay(job: Job, ov_id: str) -> EditPlan:
 def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
               track: str | None = None, volume_db: float | None = None, next_track: bool = False,
               label: str = "Music") -> EditPlan:
-    library = {t.file: t for t in music_mod.load_manifest() if (music_mod.music_dir() / t.file).exists()}
+    library = {t.file: t for t in music_mod.refresh() if (music_mod.music_dir() / t.file).exists()}
 
     def fn(plan: EditPlan) -> None:
         m = plan.music or Music(enabled=False)
@@ -311,7 +311,7 @@ def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
         elif mood is not None or next_track:
             if not library:
                 raise EditError("The music library is empty - add tracks to the music folder "
-                                "and run 'editor music scan'.")
+                                "or on the home page.")
             picked = music_mod.pick(mood if mood is not None else m.mood, m.energy, length,
                                     exclude=m.track if next_track else None)
             if picked is None:

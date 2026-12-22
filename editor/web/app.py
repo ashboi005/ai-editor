@@ -192,7 +192,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.get("/api/music")
     def music_library():
-        tracks = music_mod.load_manifest()
+        tracks = music_mod.refresh()
         moods = sorted({t.mood for t in tracks} | set(music_mod.MOODS))
         return {"tracks": [t.model_dump() for t in tracks], "moods": moods}
 

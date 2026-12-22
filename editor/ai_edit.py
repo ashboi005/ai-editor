@@ -70,7 +70,7 @@ Image cards (small pictures that pop up):
 - remove_image: target = overlay id.
 - move_image: show an existing card on other words. target = overlay id, ids = [first, last word id].
 Music:
-- music: text = a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on".
+- music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -20. "quieter" = current-4, "louder" = current+4.
 - unsupported: the request needs something not available (changing the order of sentences, sound effects, animations, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
@@ -112,6 +112,8 @@ def _context(job: Job) -> str:
     m = plan.music
     music_line = (f"{'on' if m.enabled else 'off'}, track={m.track}, mood={m.mood}, volume={m.volume_db:g} dB"
                   if m else "off")
+    library = "\n".join(f"- {t.file} (mood {t.mood}, energy {t.energy}, {t.duration:.0f}s)"
+                        for t in music_mod.refresh()[:60]) or "(empty)"
     word_lines = "\n".join(
         f"{w.id}\t[{w.clip}]\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'CUT'}\t{w.shown}"
         for w in words)
@@ -126,7 +128,8 @@ def _context(job: Job) -> str:
         lines.append(f"words {ids[0]}-{ids[-1]} [{ph.words[0].clip}] {how}: {' '.join(w.shown for w in ph.words)}")
     take_lines = "\n".join(lines)
     return (f"Clips:\n{clip_lines}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
-            f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n\n"
+            f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
+            f"Music library:\n{library}\n\n"
             f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
             f"Transcript:\n{word_lines}")
 
@@ -218,6 +221,8 @@ def _apply_one(job: Job, op: dict) -> None:
             edits.set_music(job, enabled=True)
         elif t == "next":
             edits.set_music(job, next_track=True)
+        elif t not in music_mod.moods() and (track := music_mod.find(text)):
+            edits.set_music(job, track=track.file)
         else:
             edits.set_music(job, mood=text)
     elif kind == "music_volume":

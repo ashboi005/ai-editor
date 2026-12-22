@@ -268,6 +268,7 @@ def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
 
 def choose_music(plan: EditPlan, exclude: str | None = None) -> None:
     want = plan.music or Music()
+    music_mod.refresh()
     picked = music_mod.pick(want.mood, want.energy, total(plan.ranges), exclude=exclude)
     if picked:
         picked.volume_db = want.volume_db

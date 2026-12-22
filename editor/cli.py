@@ -82,7 +82,7 @@ def cmd_check(_a) -> int:
 
 def cmd_serve(a) -> int:
     from editor.web.app import serve
-    serve(a.host, a.port)
+    serve(a.host, a.port, a.open)
     return 0
 
 
@@ -165,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="start the review web app")
     s.add_argument("--host", help='default from settings: "auto" = Tailscale IP')
     s.add_argument("--port", type=int)
+    s.add_argument("--open", action="store_true", help="open the browser too (used by the desktop shortcut)")
     s.set_defaults(fn=cmd_serve)
 
     a = p.parse_args(argv)

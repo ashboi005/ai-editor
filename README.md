@@ -24,6 +24,8 @@ Optional, and recommended for the AI review: install the Antigravity CLI and sig
 
 ## Web app (review from your Mac)
 
+Double-click **Start Shorts Editor.cmd** (or its desktop shortcut). It starts the server and opens the editor; if it's already running it just opens the page. Closing the window stops the server. From a terminal:
+
 ```powershell
 uv run python -m editor serve
 ```

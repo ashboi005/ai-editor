@@ -9,6 +9,9 @@ import threading
 import re
 import shutil
 import subprocess
+import time
+import urllib.request
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -493,7 +496,6 @@ def resolve_host(host: str, wait_s: float = 60) -> str:
     wait for it a little before falling back to localhost-only."""
     if host != "auto":
         return host
-    import time
     deadline = time.time() + wait_s
     while True:
         ip = tailscale_ip()
@@ -505,11 +507,37 @@ def resolve_host(host: str, wait_s: float = 60) -> str:
     return ip or "127.0.0.1"
 
 
-def serve(host: str | None = None, port: int | None = None) -> None:
+def running(url: str) -> bool:
+    """Is the editor already answering at this address?"""
+    try:
+        with urllib.request.urlopen(f"{url}/api/info", timeout=2) as r:
+            return r.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def _open_when_ready(url: str) -> None:
+    for _ in range(60):
+        if running(url):
+            webbrowser.open(url)
+            return
+        time.sleep(0.5)
+
+
+def serve(host: str | None = None, port: int | None = None, open_browser: bool = False) -> None:
+    """open_browser is for the desktop shortcut: a second click just opens the page."""
     import uvicorn
 
     w = settings().web
     h = resolve_host(host or w.host)
     p = port or w.port
-    print(f"\n  AI Shorts Editor -> http://{h}:{p}\n")
+    url = f"http://{h}:{p}"
+    if open_browser:
+        if running(url):
+            print(f"\n  Already running -> {url}\n")
+            webbrowser.open(url)
+            return
+        threading.Thread(target=_open_when_ready, args=(url,), daemon=True).start()
+        print("\n  Keep this window open while you edit. Close it to stop the editor.")
+    print(f"\n  AI Shorts Editor -> {url}\n", flush=True)
     uvicorn.run(create_app(), host=h, port=p, log_level="warning")

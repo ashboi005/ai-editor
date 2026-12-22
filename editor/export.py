@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
-from editor import cards
+from editor import cards, loudness
 from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
@@ -131,10 +131,13 @@ def build_xml(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
     m = plan.music
     track = music_mod.resolve(m)
     if track and m:
-        path, lufs = track
+        path, _ = track
         dest = media_root / path.name
         st, en = 0, F(length)
-        level = (settings().video.target_lufs - lufs) + m.volume_db
+        # Same balance as the render, relative to the voice as recorded (it isn't normalized here).
+        spoken = loudness.voice_level(job, clips, plan.ranges)
+        base = spoken if spoken is not None else settings().video.target_lufs
+        level = max(-50.0, min(12.0, base - music_mod.section_lufs(path, max(0.0, m.offset), length) + m.volume_db))
         a2.append(x.clip(dest, path.name, st, en, F(m.offset), F(m.offset) + en + 1,
                          audio=True, kind="audio", level_db=level))
 

@@ -85,6 +85,20 @@ def load(job: Job, clips: list[Clip]) -> dict[str, Loudness]:
     return out
 
 
+def voice_level(job: Job, clips: list[Clip], ranges: list) -> float | None:
+    """Loudness (about LUFS) of the kept speech, pauses not counted. None if it can't be measured."""
+    loud = load(job, clips)
+    parts = [loud[r.clip].db[round(r.start * FPS):round(r.end * FPS)] for r in ranges if r.clip in loud]
+    db = np.concatenate(parts) if parts else np.zeros(0)
+    db = db[db > -70]
+    if len(db) < FPS:
+        return None
+
+    def mean(x: np.ndarray) -> float:
+        return float(10 * np.log10((10 ** (x / 10)).mean()))
+    return mean(db[db > mean(db) - 10])
+
+
 def tighten_words(words: list[Word], loud: dict[str, Loudness]) -> None:
     """Pull word edges out of silences and overlaps, in place. Speech is never trimmed."""
     for w, nxt in zip(words, words[1:] + [None]):

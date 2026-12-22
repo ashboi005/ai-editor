@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -97,12 +98,44 @@ def pick(mood: str, energy: str, length: float, exclude: str | None = None,
             break
     else:
         return None
-    offset = 0.0
-    if t.duration > length + 4:
-        bar = 4 * 60 / t.bpm if t.bpm > 0 else 2.0
-        bars = int((t.duration - length - 2) / bar)
-        offset = round(rng.randint(0, max(0, min(bars, 16))) * bar, 3)
-    return Music(enabled=True, mood=t.mood, energy=t.energy, track=t.file, offset=offset)
+    return Music(enabled=True, mood=t.mood, energy=t.energy, track=t.file, offset=start_for(t, length, rng))
+
+
+def start_for(t: Track, length: float, rng=None) -> float:
+    """Where to start a track under a video of `length` seconds: on a bar line, where the music
+    stays strong the whole time (soundtracks often open with a long, nearly silent intro)."""
+    import random
+
+    import numpy as np
+    if t.duration <= length + 4:
+        return 0.0
+    bar = 4 * 60 / t.bpm if t.bpm > 0 else 2.0
+    try:
+        x, rate = _decode(music_dir() / t.file, seconds=t.duration + 1)
+        n = len(x) // rate
+        db = 20 * np.log10(np.sqrt((x[:n * rate].reshape(n, rate) ** 2).mean(axis=1)) + 1e-5)
+    except Exception:  # noqa: BLE001 - unreadable file: rendering reports it, the start doesn't matter
+        return 0.0
+    scored = []
+    for k in range(int((t.duration - length - 2) / bar) + 1):
+        part = db[int(k * bar):int(k * bar + length)]
+        if len(part):
+            # The weak moments decide (that's where music "disappears"), then the overall level.
+            scored.append((float(np.percentile(part, 15) + 0.5 * part.mean()), round(k * bar, 3)))
+    if not scored:
+        return 0.0
+    top = max(s for s, _ in scored)
+    return (rng or random.Random()).choice([o for s, o in scored if s >= top - 1.5])
+
+
+@lru_cache(maxsize=64)
+def _section(path: str, mtime: float, offset: float, length: float) -> float:
+    return measure_lufs(Path(path), offset, length)
+
+
+def section_lufs(path: Path, offset: float, length: float) -> float:
+    """Loudness of the part that is actually used, not of the whole song."""
+    return _section(str(path), path.stat().st_mtime, round(offset, 2), round(length, 1))
 
 
 def resolve(music: Music | None) -> tuple[Path, float] | None:
@@ -160,10 +193,11 @@ def estimate_bpm(samples, rate: int) -> float:
     return round(bpm, 1)
 
 
-def measure_lufs(path: Path) -> float:
+def measure_lufs(path: Path, start: float = 0.0, length: float | None = None) -> float:
     import re
     import subprocess
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-i", str(path), "-af",
+    part = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length else []
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", *part, "-i", str(path), "-af",
                         "loudnorm=print_format=json", "-f", "null", "-"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     m = re.search(r'"input_i"\s*:\s*"(-?[\d.]+|-inf)"', r.stderr)

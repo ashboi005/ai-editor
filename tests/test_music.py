@@ -77,3 +77,43 @@ def test_new_files_are_noticed_without_a_manual_scan(lib):
     assert music.find("bollywood party") is None
     song.unlink()
     assert len(music.refresh()) == n
+
+
+def test_song_starts_where_it_is_strong_and_that_part_sets_the_level(lib):
+    song = lib / "long_intro.mp3"   # 20 s almost silent, then 20 s loud
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "aevalsrc='if(lt(t\\,20)\\,0.01\\,0.5)*sin(2*PI*440*t)':s=22050:d=40", str(song)], check=True)
+    t = music.Track(file=song.name, duration=40, bpm=120)
+    start = music.start_for(t, 12)
+    assert 20 <= start <= 26 and abs(start / 2 - round(start / 2)) < 1e-6
+    assert music.start_for(t, 60) == 0.0
+    assert music.section_lufs(song, 22, 12) - music.section_lufs(song, 0, 12) > 25
+
+
+def test_voice_level_ignores_pauses(tmp_path):
+    from editor import loudness
+    from editor.job import Job
+    from editor.models import Clip, Range, Role
+    job = Job(tmp_path)
+    db = [-22] * 300 + [-65] * 300 + [-22] * 300 + [-5] * 100    # the last second is cut
+    job.save("loudness.json", {"c1": db})
+    clips = [Clip(id="c1", src="a", media="a.mp4", role=Role.talk, duration=10)]
+    assert abs(loudness.voice_level(job, clips, [Range(clip="c1", start=0, end=9)]) + 22) < 0.5
+    assert loudness.voice_level(job, clips, []) is None
+
+
+def test_export_carries_the_music_at_the_right_level(lib, tmp_path):
+    import re
+
+    from editor.export import build_xml
+    from editor.job import Job
+    from editor.models import Clip, EditPlan, Range, Role
+    job = Job(tmp_path / "job")
+    job.save("loudness.json", {"c1": [-26] * 1000})
+    clips = [Clip(id="c1", src="a.mp4", media="media/a.mp4", role=Role.talk, duration=10, width=1080, height=1920)]
+    music.scan(progress=lambda m: None)
+    plan = EditPlan(ranges=[Range(clip="c1", start=0, end=10)], music=Music(track="slow_chill.mp3", volume_db=-16))
+    xml = build_xml(job, clips, [], plan, {}, tmp_path / "out", "x")
+    want = 10 ** ((-26 - music.section_lufs(lib / "slow_chill.mp3", 0, 10) - 16) / 20)
+    levels = [float(v) for v in re.findall(r"<value>([\d.]+)</value>", xml)]
+    assert "slow_chill.mp3" in xml and any(abs(v - want) < 0.01 * max(want, 0.1) for v in levels)

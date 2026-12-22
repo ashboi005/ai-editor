@@ -19,7 +19,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from editor import cards, faces, ff
+from editor import cards, faces, ff, loudness
+from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Range, Role, Word
@@ -87,6 +88,11 @@ def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: float = 1.0) -> s
 
 def _media_mode(clip: Clip) -> str:
     return "fitblur" if clip.role == Role.still or clip.landscape else "fill"
+
+
+# The ducking below lowers the music by about this much while someone speaks, so volume_db is the
+# level under speech and the music rises gently in the gaps.
+DUCK_DB = 4.5
 
 
 def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], W: int, H: int,
@@ -267,12 +273,19 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
         path, track_lufs = music
         mi = g.inp("-stream_loop", "-1", "-ss", f"{max(0.0, plan.music.offset):.3f}",
                    "-t", f"{length:.3f}", "-i", path.as_posix())
-        gain = (lufs - track_lufs) + plan.music.volume_db
+        # Real levels, not assumed ones: the voice as recorded, and the part of the song in use.
+        spoken = loudness.voice_level(job, clips, plan.ranges)
+        voice_gain = max(-12.0, min(18.0, lufs - spoken)) if spoken is not None else 0.0
+        try:
+            track_lufs = music_mod.section_lufs(path, max(0.0, plan.music.offset), length)
+        except OSError:
+            pass
+        gain = max(-50.0, min(24.0, (lufs - track_lufs) + plan.music.volume_db + DUCK_DB))
         fade_out = max(0.0, length - 1.5)
         g.add(f"[{mi}:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={gain:.2f}dB,"
               f"afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.3f}:d=1.5[mus]")
-        g.add("[ac]asplit=2[vo1][vo2]")
-        g.add("[mus][vo1]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=350[duck]")
+        g.add(f"[ac]volume={voice_gain:.2f}dB,asplit=2[vo1][vo2]")
+        g.add("[mus][vo1]sidechaincompress=threshold=0.06:ratio=1.6:attack=20:release=400[duck]")
         g.add("[vo2][duck]amix=inputs=2:duration=first:normalize=0[mix]")
         voice = "mix"
     g.add(f"[{voice}]atrim=duration={length:.4f},loudnorm=I={lufs}:TP=-1.5:LRA=11,"

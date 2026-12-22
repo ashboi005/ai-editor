@@ -121,7 +121,7 @@ class Music(BaseModel):
     mood: str = ""
     energy: str = "medium"       # low | medium | high
     track: str | None = None     # file name inside music/
-    volume_db: float = -20.0     # music level under speech, after normalizing the track
+    volume_db: float = -16.0     # how far the music sits under the voice while someone speaks
     offset: float = 0.0          # start position inside the track
 
 

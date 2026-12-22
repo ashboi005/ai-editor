@@ -307,7 +307,8 @@ def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
             if track not in library:
                 raise EditError(f"'{track}' isn't in the music library.")
             t = library[track]
-            m = Music(enabled=True, mood=t.mood, energy=t.energy, track=t.file, volume_db=m.volume_db)
+            m = Music(enabled=True, mood=t.mood, energy=t.energy, track=t.file, volume_db=m.volume_db,
+                      offset=music_mod.start_for(t, length))
         elif mood is not None or next_track:
             if not library:
                 raise EditError("The music library is empty - add tracks to the music folder "

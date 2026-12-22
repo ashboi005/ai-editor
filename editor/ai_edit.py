@@ -71,7 +71,7 @@ Image cards (small pictures that pop up):
 - move_image: show an existing card on other words. target = overlay id, ids = [first, last word id].
 Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
-- music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -20. "quieter" = current-4, "louder" = current+4.
+- music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
 - unsupported: the request needs something not available (changing the order of sentences, sound effects, animations, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
 Takes: creators record the same line several times. "Lines as recorded" lists everything that was said in recording order, including lines that are CUT, so takes of one line sit near each other with similar wording. For "keep the second take instead of the third":
@@ -227,7 +227,7 @@ def _apply_one(job: Job, op: dict) -> None:
             edits.set_music(job, mood=text)
     elif kind == "music_volume":
         plan = job.load("plan.json", EditPlan)
-        current = plan.music.volume_db if plan.music else -20.0
+        current = plan.music.volume_db if plan.music else -16.0
         try:
             vol = _volume(text, current)
         except ValueError:

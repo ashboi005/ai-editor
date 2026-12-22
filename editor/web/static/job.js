@@ -183,7 +183,7 @@ function renderOverlays() {
 function renderMusic() {
   const box = $("#music");
   if (!S.plan) { box.innerHTML = ""; return; }
-  const m = S.music || { enabled: false, volume_db: -20 };
+  const m = S.music || { enabled: false, volume_db: -16 };
   const lib = S.library || [];
   if (!lib.length) {
     box.innerHTML = '<div class="muted">Music library is empty. Add tracks on the home page, or put them in the <code>music</code> folder on the Predator and refresh.</div>';
@@ -201,7 +201,7 @@ function renderMusic() {
     <div class="row">
       <select id="mmood" title="Pick a track by mood">${moods.map(x =>
         `<option ${x === m.mood ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
-      <input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="Music level under your voice">
+      <input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="How far the music sits under your voice. -10 is loud, -16 normal, -22 subtle">
       <span id="mvoltxt" class="muted">${m.volume_db} dB</span>
     </div>
     ${m.track ? `<audio controls preload="none" src="/music/${encodeURIComponent(m.track)}"></audio>` : ""}`;

@@ -132,6 +132,31 @@ def _text_width(text: str, font_file: str, index: int = 0) -> float:
     return f.getlength(text) / sum(f.getmetrics())
 
 
+def schedule(placed: list[Placed], groups: list[list[int]], total: float) -> list[tuple[list[Placed], float]]:
+    """Caption lines that are shown, each with the time it disappears."""
+    # A caption set to "" is hidden (audio stays, e.g. stray letters of a misheard word).
+    by_id = {p.word.id: p for p in placed if p.word.display != ""}
+    gps = [g for g in ([by_id[i] for i in g if i in by_id] for g in groups) if g]
+    out = []
+    for gi, g in enumerate(gps):
+        # A group stays up until the next one starts (if the gap is short), so captions don't flicker.
+        next_start = gps[gi + 1][0].start if gi + 1 < len(gps) else total
+        g_end = next_start if next_start - g[-1].end < 0.4 else g[-1].end + 0.15
+        out.append((g, min(g_end, total)))
+    return out
+
+
+def text_size(look: Look, on: Canvas) -> float:
+    return CAPTION_SIZES.get(look.size, 1.0) * (SINGLE_SCALE if look.style == "single" else 1.0) * on.font_scale
+
+
+def fit(ps: list[Placed], look: Look, on: Canvas) -> int:
+    """Scale in % that keeps the line inside the frame."""
+    c = settings().captions
+    w = _text_width(" ".join(_caption_text(p, c.uppercase) for p in ps), on.font_file, on.font_index) * c.font_size * text_size(look, on)
+    return min(100, int(100 * (on.w - 120) / w)) if w else 100
+
+
 def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: float,
               hook: str | None = None, look: Look | None = None, keep: list[list[int]] = (),
               on: Canvas | None = None) -> Path:
@@ -139,10 +164,8 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
     look = look or Look()
     on = on or canvas()
     W, H = on.w, on.h
-    # A caption set to "" is hidden (audio stays, e.g. stray letters of a misheard word).
-    by_id = {p.word.id: p for p in placed if p.word.display != ""}
     x, y = W // 2, on.y(look)
-    size = CAPTION_SIZES.get(look.size, 1.0) * (SINGLE_SCALE if look.style == "single" else 1.0) * on.font_scale
+    size = text_size(look, on)
     colour = _hex_bgr(look.color)
 
     lines = [
@@ -171,31 +194,20 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(min(c.hook_seconds, total))},Hook,,0,0,0,,"
                      f"{{\\fad(150,250)}}{hook_text}")
 
-    def fit(ps: list[Placed]) -> int:
-        """Scale in % that keeps the line inside the frame."""
-        w = _text_width(" ".join(_caption_text(p, c.uppercase) for p in ps), on.font_file, on.font_index) * c.font_size * size
-        return min(100, int(100 * (W - 120) / w)) if w else 100
-
     def say(start: float, end: float, body: str) -> None:
         if end > start:
             lines.append(f"Dialogue: 0,{_ts(start)},{_ts(end)},Cap,,0,0,0,,{{\\an5\\pos({x},{y})}}{body}")
 
-    gps = [[by_id[i] for i in g if i in by_id] for g in groups]
-    gps = [g for g in gps if g]
-    for gi, g in enumerate(gps):
-        # A group stays up until the next one starts (if the gap is short), so captions don't flicker.
-        next_start = gps[gi + 1][0].start if gi + 1 < len(gps) else total
-        g_end = next_start if next_start - g[-1].end < 0.4 else g[-1].end + 0.15
-        g_end = min(g_end, total)
+    for g, g_end in schedule(placed, groups, total):
         if look.style == "single":
             units = _units(g, keep)
             for ui, u in enumerate(units):
-                k = fit(u)
+                k = fit(u, look, on)
                 say(u[0].start, units[ui + 1][0].start if ui + 1 < len(units) else g_end,
                     f"{{\\c{colour}\\fscx{k * 0.8:.0f}\\fscy{k * 0.8:.0f}\\t(0,90,\\fscx{k}\\fscy{k})}}"
                     + " ".join(_caption_text(p, c.uppercase) for p in u))
             continue
-        k = fit(g)
+        k = fit(g, look, on)
         if look.style == "plain":
             say(g[0].start, g_end, f"{{\\c{colour}\\fscx{k}\\fscy{k}}}"
                 + " ".join(_caption_text(p, c.uppercase) for p in g))

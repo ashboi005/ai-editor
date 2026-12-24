@@ -327,6 +327,7 @@ def apply_ops(job: Job, ops: list[dict], label: str) -> list[str]:
                     by_id[op["ids"][0]].display = op["text"]
                 elif op["op"] == "frame":
                     next(c for c in clips if c.id == op["target"]).frame = op["text"]
+            edits.forget_trims(job, words, *({i for o in word_ops if o["op"] == k for i in o["ids"]} for k in ("cut", "restore")))
             job.save("words.json", words)
             job.save("clips.json", clips)
             plan = plan_from_words(job, clips, words)
@@ -381,7 +382,8 @@ def _ask(job: Job, request: str) -> tuple[dict, str]:
         work = job.dir / "review" / "ask"
         frames = []
         video = latest_output(job, "preview")
-        if video is not None and not now.language:
+        # After edits on the timeline the preview is an older cut: its frames would mislead.
+        if video is not None and not now.language and job.status().get("preview_version") in (None, now.version):
             plan = job.load("plan.json", EditPlan)
             _, shots = review.build_context(job)
             try:

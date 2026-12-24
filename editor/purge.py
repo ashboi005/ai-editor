@@ -15,7 +15,7 @@ from editor.job import Job
 
 log = logging.getLogger(__name__)
 
-MEDIA_DIRS = ("media", "out", "uploads", "fonts", "assets", "cards", "review")
+MEDIA_DIRS = ("media", "live", "out", "uploads", "fonts", "assets", "cards", "review")
 BUSY = ("queued", "processing", "rendering")
 
 

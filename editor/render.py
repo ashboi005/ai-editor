@@ -24,8 +24,8 @@ from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
 from editor.job import Job
-from editor.models import Asset, Clip, EditPlan, Range, Role, Word
-from editor.timeline import Piece, overlay_window, pieces, place_words, total
+from editor.models import Asset, Clip, EditPlan, Overlay, Range, Role, Word
+from editor.timeline import Piece, Placed, overlay_window, pieces, place_words, total
 from editor.zoom import Zoom
 
 SPLIT_TOP = zooming.SPLIT_TOP
@@ -97,6 +97,43 @@ def _media_mode(clip: Clip) -> str:
 # The ducking below lowers the music by about this much while someone speaks, so volume_db is the
 # level under speech and the music rises gently in the gaps.
 DUCK_DB = 4.5
+
+
+@dataclass
+class Shown:
+    """An image card on screen: when, and where its top edge is at what scale."""
+    ov: Overlay
+    card: Path
+    start: float
+    end: float
+    y: int
+    scale: float
+
+
+def shown_cards(job: Job, by_id: dict[str, Clip], plan: EditPlan, assets: dict[str, Asset], placed: list[Placed],
+                ps: list[Piece], length: float, W: int, H: int) -> list[Shown]:
+    out = []
+    scale = W / settings().video.width
+    hook_until = settings().captions.hook_seconds if plan.hook_text else 0.0
+    for ov in plan.overlays:
+        a = assets.get(ov.asset or "")
+        win = overlay_window(ov, placed, length)
+        if a is None or win is None or not (job.dir / a.path).exists():
+            continue
+        start, end = win
+        card = job.dir / "cards" / f"card_{ov.id}_{a.id}.png"
+        if not card.exists():
+            cards.make_card(job.dir / a.path, card, a.kind)
+        # Keep clear of the speaker's head: move the card (and shrink it if there's little room).
+        with Image.open(card) as im:
+            card_h = im.height * scale
+        hooked = start < hook_until
+        want = H * 0.10 if ov.position == "top" and not hooked else H * 0.40 - card_h / 2
+        y, k = faces.place(card_h, want, faces.head(job, by_id, ps, start, end, W, H),
+                           safe_top=H * (0.24 if hooked else 0.05),
+                           captions_top=H * settings().captions.position_y - 70 * scale, gap=H * 0.008)
+        out.append(Shown(ov, card, start, end, int(y), scale * k))
+    return out
 
 
 def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], W: int, H: int,
@@ -238,34 +275,16 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
 
     # ---- image cards -----------------------------------------------------------------
     cur = "vc"
-    scale = W / settings().video.width
-    hook_until = settings().captions.hook_seconds if plan.hook_text else 0.0
-    for ov in plan.overlays:
-        a = assets.get(ov.asset or "")
-        win = overlay_window(ov, placed, length)
-        if a is None or win is None or not (job.dir / a.path).exists():
-            continue
-        start, end = win
-        card = cards_dir / f"card_{ov.id}_{a.id}.png"
-        if not card.exists():
-            cards.make_card(job.dir / a.path, card, a.kind)
+    for c in shown_cards(job, by_id, plan, assets, placed, ps, length, W, H):
         ci = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{length:.3f}", "-i",
-                   card.relative_to(job.dir).as_posix())
+                   c.card.relative_to(job.dir).as_posix())
         lab, nxt = g.label("ov"), g.label("vo")
-        # Keep clear of the speaker's head: move the card (and shrink it if there's little room).
-        with Image.open(card) as im:
-            card_h = im.height * scale
-        hooked = start < hook_until
-        want = H * 0.10 if ov.position == "top" and not hooked else H * 0.40 - card_h / 2
-        y, k = faces.place(card_h, want, faces.head(job, by_id, ps, start, end, W, H),
-                           safe_top=H * (0.24 if hooked else 0.05),
-                           captions_top=H * settings().captions.position_y - 70 * scale, gap=H * 0.008)
-        out_fade = max(start, end - FADE_IN)
-        g.add(f"[{ci}:v]format=rgba,scale=iw*{scale * k:.4f}:-1,"
-              f"fade=t=in:st={start:.3f}:d={FADE_IN}:alpha=1,"
+        out_fade = max(c.start, c.end - FADE_IN)
+        g.add(f"[{ci}:v]format=rgba,scale=iw*{c.scale:.4f}:-1,"
+              f"fade=t=in:st={c.start:.3f}:d={FADE_IN}:alpha=1,"
               f"fade=t=out:st={out_fade:.3f}:d={FADE_IN}:alpha=1[{lab}]")
-        g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={int(y)}:"
-              f"enable='between(t,{start:.3f},{end:.3f})':eof_action=pass[{nxt}]")
+        g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={c.y}:"
+              f"enable='between(t,{c.start:.3f},{c.end:.3f})':eof_action=pass[{nxt}]")
         cur = nxt
 
     if captions:

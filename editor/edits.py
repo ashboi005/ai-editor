@@ -11,13 +11,14 @@ from pathlib import Path
 
 from typing import Callable
 
-from editor import assets, history, picker
+from editor import assets, cuts, history, picker
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
+from editor.config import settings
 from editor.job import Job
-from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
-from editor.pipeline import latest_output, load_assets, plan_from_words
+from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Split, Word
+from editor.pipeline import latest_output, load_assets, plan_from_words, ranges_from_words
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
 
@@ -34,6 +35,14 @@ def _load(job: Job) -> tuple[list[Clip], list[Word]]:
     if not job.has("words.json"):
         raise EditError("This job hasn't finished processing yet.")
     return job.load("clips.json", list[Clip]), job.load("words.json", list[Word])
+
+
+def forget_trims(job: Job, words: list[Word], cut: set[int], restored: set[int]) -> None:
+    """Words were just cut or restored: older hand-made trims on them no longer count."""
+    plan = job.load("plan.json", EditPlan) if job.has("plan.json") else None
+    if plan is not None and plan.trims and (cut or restored):
+        plan.trims = cuts.forget(plan.trims, words, cut, restored, settings().video.fps)
+        job.save("plan.json", plan)
 
 
 def edit_words(job: Job, *, cut: list[int] = (), restore: list[int] = (),
@@ -54,6 +63,7 @@ def edit_words(job: Job, *, cut: list[int] = (), restore: list[int] = (),
                 text = str(text).strip()
                 # Empty text resets the caption to what was transcribed.
                 w.display = text or None
+        forget_trims(job, words, set(cut), set(restore))
         job.save("words.json", words)
         return plan_from_words(job, clips, words)
 
@@ -127,6 +137,98 @@ def set_hook(job: Job, text: str, label: str = "Hook text") -> EditPlan:
     def fn(plan: EditPlan) -> None:
         plan.hook_text = text.strip()[:80] or None
     return edit_plan(job, label, fn)
+
+
+# ---- the timeline ---------------------------------------------------------------------
+def set_span(job: Job, clip_id: str, start: float, end: float, keep: bool, label: str | None = None) -> EditPlan:
+    """Bring start..end of a clip (its own time) back into the video, or take it out, to the frame.
+    Words mostly inside follow along, so transcript and captions always match the video."""
+    fps = settings().video.fps
+    with job.lock:
+        clips, words = _load(job)
+        plan = job.load("plan.json", EditPlan)
+        clip = next((c for c in clips if c.id == clip_id and c.role == Role.talk), None)
+        if clip is None:
+            raise EditError(f"No talking clip {clip_id}")
+        a, b = max(0, round(start * fps)), min(int(clip.duration * fps), round(end * fps))
+        if b <= a:
+            raise EditError("There's nothing more of this clip there.")
+        mine = [w for w in words if w.clip == clip_id]
+        now = cuts.of_clip(plan.ranges, clip_id, fps)
+        wanted = cuts.change(now, (a, b), keep, mine, fps)
+        if wanted == now:
+            raise EditError("That's already in the video." if keep else "That's already cut.")
+        if not wanted and all(r.clip == clip_id for r in plan.ranges):
+            raise EditError("That would remove the whole video.")
+        history.snapshot(job, label or (f"Bring back {(b - a) / fps:.1f} s" if keep else f"Cut {(b - a) / fps:.1f} s"))
+        for w in mine:
+            if w.end * fps > a and w.start * fps < b:
+                gone = cuts.share(w, wanted, fps) < 0.5
+                if gone != w.cut:
+                    w.cut, w.reason = gone, "manual" if gone else None
+        auto = cuts.of_clip(ranges_from_words(job, clips, words, plan.pace), clip_id, fps)
+        plan.trims = [t for t in plan.trims if t.clip != clip_id] + cuts.difference(clip_id, auto, wanted, fps)
+        if keep:     # joined up again
+            plan.splits = [s for s in plan.splits if s.clip != clip_id or not a <= round(s.t * fps) <= b]
+        job.save("plan.json", plan)
+        job.save("words.json", words)
+        return plan_from_words(job, clips, words)
+
+
+def set_split(job: Job, clip_id: str, t: float, on: bool = True) -> EditPlan:
+    """Split the piece playing at t (the clip's own time) in two, or join it again."""
+    fps = settings().video.fps
+    at = round(t * fps)
+
+    def fn(plan: EditPlan) -> None:
+        there = [s for s in plan.splits if s.clip == clip_id and round(s.t * fps) == at]
+        if on:
+            if there or not any(s + 2 < at < e - 2 for s, e in cuts.of_clip(plan.ranges, clip_id, fps)):
+                raise EditError("There's already a cut here.")
+            plan.splits = sorted([*plan.splits, Split(clip=clip_id, t=at / fps)], key=lambda s: (s.clip, s.t))
+        elif not there:
+            raise EditError("There's no split here.")
+        else:
+            plan.splits = [s for s in plan.splits if s not in there]
+    return edit_plan(job, "Split" if on else "Join", fn)
+
+
+def _said(words: list[Word], a: int, b: int) -> None:
+    if not any(a <= w.id <= b and not w.cut for w in words):
+        raise EditError("Those words aren't in the video.")
+
+
+def place_segment(job: Job, seg_id: str, from_word: int, to_word: int) -> EditPlan:
+    """Move or stretch a zoom or layout; it keeps its settings. What it covers now makes room."""
+    a, b = sorted((int(from_word), int(to_word)))
+    _said(_load(job)[1], a, b)
+
+    def fn(plan: EditPlan) -> None:
+        seg = next((s for s in plan.segments if s.id == seg_id), None)
+        if seg is None:
+            raise EditError(f"No layout {seg_id}")
+        others = _clear_range([s for s in plan.segments if s.id != seg_id], a, b)
+        for s in others:     # a neighbour that was split in two may have taken this one's id
+            if s.id == seg_id:
+                s.id = _next_id("s", [seg_id, *(x.id for x in others)])
+        plan.segments = sorted([*others, seg.model_copy(update={"from_word": a, "to_word": b})], key=lambda s: s.from_word)
+    return edit_plan(job, f"Move {seg_id}", fn)
+
+
+def place_overlay(job: Job, ov_id: str, at_word: int, until_word: int) -> EditPlan:
+    """Move or stretch an image card by hand: it stays up as long as asked."""
+    a, b = sorted((int(at_word), int(until_word)))
+    words = _load(job)[1]
+    _said(words, a, b)
+    here = [w.id for w in words if a <= w.id <= b and not w.cut]
+
+    def fn(plan: EditPlan) -> None:
+        ov = _overlay(plan, ov_id)
+        if any(o.id != ov_id and any(o.at_word <= i <= o.until_word for i in here) for o in plan.overlays):
+            raise EditError("Another image is already there. Move or remove that one first.")
+        ov.at_word, ov.until_word, ov.max_s = a, b, 600.0
+        plan.overlays.sort(key=lambda o: o.at_word)
+    return edit_plan(job, f"Move image {ov_id}", fn)
 
 
 # ---- layouts -------------------------------------------------------------------------

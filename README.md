@@ -113,6 +113,33 @@ In translated lines the words share the line's time, so the highlighted word is 
 
 **Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts.
 
+## Timeline
+
+Press **Timeline** at the top of a video to edit on tracks instead of in the transcript. Both show the same edit, so you can switch any time.
+
+- **Uncut:** drag the edge of a piece. Outwards brings back what was cut, inwards cuts more, to the frame. Words, captions, zooms and images follow. Edges catch next to words; hold Shift to stop anywhere.
+- **✂ marks** show where something was cut. Click one to read it, hear it or bring it all back.
+- **Captions** are there line by line: click one to fix the text, or to add a zoom, image or layout on those words (Shift+click for several).
+- **Zooms, layouts and images** can be dragged, stretched and removed. The shape on a zoom shows how it moves.
+- **Images** can also be dropped or pasted onto the timeline.
+- **Ask AI** works here too and knows what is selected and where the playhead is.
+
+The picture is played straight from your clips with everything drawn on top, so changes show at once and nothing has to render. Going back to the transcript, or pressing Render, makes the real video. The first time a video is opened here, small copies for smooth playback are made (a few seconds per minute of video, about 10 MB per minute; deleted with the rest of the media).
+
+| Key | Does |
+|---|---|
+| Space | play / pause |
+| S | split at the playhead |
+| Q / W | trim the piece to start / end at the playhead |
+| Delete | remove what is selected |
+| R | bring back the selected cut |
+| Z / I | add a zoom / image |
+| ← / → | one frame (Shift: one second) |
+| Ctrl + wheel, + / - | zoom the timeline |
+| Ctrl+Z | undo |
+
+It isn't a full video editor: pieces stay in the order they were recorded, and zooms and images start and end with a word.
+
 ## Start automatically on login (optional)
 
 ```powershell

@@ -161,7 +161,7 @@ def pieces(ranges: list[Range], segments: list[Segment], placed: list[Placed],
 
 
 def overlay_window(ov: Overlay, placed: list[Placed], length: float,
-                   min_s: float = 1.2, max_s: float = 5.0) -> tuple[float, float] | None:
+                   min_s: float = 1.2) -> tuple[float, float] | None:
     """When an overlay is on screen (output seconds)."""
     kept = [p for p in placed if ov.at_word <= p.word.id <= ov.until_word]
     if not kept:
@@ -169,6 +169,6 @@ def overlay_window(ov: Overlay, placed: list[Placed], length: float,
     a, b = kept[0].start, kept[-1].end
     if b - a < min_s:
         b = min(length, a + min_s)
-    if b - a > max_s:
-        b = a + max_s
+    if b - a > ov.max_s:
+        b = a + ov.max_s
     return (a, b) if b > a else None

@@ -13,6 +13,7 @@ import time
 import urllib.request
 import webbrowser
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -21,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import edits, export, llm, purge, sessions, subtitles
+from editor import edits, export, llm, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -34,6 +35,23 @@ from editor.worker import Worker
 STATIC = Path(__file__).parent / "static"
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+# On the timeline the page plays the edit itself (?live=1): changes need no preview render, and
+# every answer carries what the timeline draws.
+LIVE: ContextVar[bool] = ContextVar("live", default=False)
+
+
+class LiveRequests:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        token = LIVE.set(scope["type"] == "http" and b"live=1" in scope.get("query_string", b"").split(b"&"))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            LIVE.reset(token)
 
 
 # ---- request bodies ------------------------------------------------------------------
@@ -78,6 +96,25 @@ class ZoomBody(BaseModel):
     zoom: float = 1.2       # 1.0 removes zooms on these words
     style: str = "impact"
     at: str = ""            # "" = the face, or "center", "top left", "0.7,0.3"
+
+
+class SpanBody(BaseModel):
+    clip: str
+    start: float            # seconds, in the clip's own time
+    end: float
+    keep: bool              # bring it back, or take it out
+    label: str | None = Field(default=None, max_length=80)
+
+
+class SplitBody(BaseModel):
+    clip: str
+    t: float
+    on: bool = True
+
+
+class PlaceBody(BaseModel):
+    from_word: int
+    to_word: int
 
 
 class OverlayBody(BaseModel):
@@ -205,8 +242,11 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         stop.set()
 
     app = FastAPI(title="AI Shorts Editor", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.add_middleware(LiveRequests)
 
-    def queue_render(job: Job, quality: str = "preview") -> None:
+    def queue_render(job: Job, quality: str = "preview", asked: bool = False) -> None:
+        if LIVE.get() and not asked:
+            return
         def task():
             job.set_status("rendering", quality, f"Rendering {quality}")
             render_job(job, quality)
@@ -219,6 +259,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             s["session"] = sessions.ui(job)
         if subtitles.is_captions(job):
             s["captions"] = subtitles.load(job).model_dump()
+        elif LIVE.get() and s.get("plan") and job.media_dir.exists():
+            s["timeline"] = timeview.build(job)
         return s
 
     def save_uploads(files: list[UploadFile], job: Job) -> list[Path]:
@@ -541,6 +583,33 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         worker.submit(job, "finish", lambda: finish(job), queued_message="Adding images, zooms and music")
         return state(job)
 
+    # ---- timeline --------------------------------------------------------------------------
+    @app.get("/api/jobs/{job_id}/live/{clip_id}")
+    def get_live(job_id: str, clip_id: str):
+        job = full_edit(job_id)
+        if not job.has("clips.json") or not job.media_dir.exists():
+            raise HTTPException(404, "The media of this video is gone.")
+        try:
+            return timeview.media(job, clip_id)
+        except StopIteration:
+            raise HTTPException(404, "No such clip")
+
+    @app.post("/api/jobs/{job_id}/span")
+    def post_span(job_id: str, body: SpanBody):
+        return edit(full_edit(job_id), edits.set_span, body.clip, body.start, body.end, body.keep, label=body.label)
+
+    @app.post("/api/jobs/{job_id}/split")
+    def post_split(job_id: str, body: SplitBody):
+        return edit(full_edit(job_id), edits.set_split, body.clip, body.t, body.on)
+
+    @app.post("/api/jobs/{job_id}/segments/{seg_id}/place")
+    def post_place_segment(job_id: str, seg_id: str, body: PlaceBody):
+        return edit(full_edit(job_id), edits.place_segment, seg_id, body.from_word, body.to_word)
+
+    @app.post("/api/jobs/{job_id}/overlays/{ov_id}/place")
+    def post_place_overlay(job_id: str, ov_id: str, body: PlaceBody):
+        return edit(full_edit(job_id), edits.place_overlay, ov_id, body.from_word, body.to_word)
+
     @app.post("/api/jobs/{job_id}/segments")
     def post_segment(job_id: str, body: LayoutBody):
         return edit(full_edit(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
@@ -651,7 +720,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         job = get_job(job_id)
         if not job.has("plan.json"):
             raise HTTPException(400, "Job hasn't finished processing")
-        queue_render(job, body.quality)
+        queue_render(job, body.quality, asked=True)
         return state(job)
 
     @app.get("/api/jobs/{job_id}/download/{kind}")

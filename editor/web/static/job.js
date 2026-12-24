@@ -6,6 +6,8 @@ let sel = new Set();        // selected word ids
 let anchor = null;          // selection anchor id
 let dragging = false, dragMoved = false;
 let pollTimer = null;
+// In timeline mode the page plays the edit itself: changes render no preview, answers carry the tracks.
+const jobUrl = (path = "") => `/api/jobs/${encodeURIComponent(JOB)}${path}${TL.on ? "?live=1" : ""}`;
 let kept = [];              // kept words sorted by output time (for the playhead highlight)
 let busy = false;           // a request is in flight
 
@@ -22,7 +24,7 @@ $("#title").textContent = JOB;
 async function load() {
   clearTimeout(pollTimer);
   try {
-    setState(await api(`/api/jobs/${encodeURIComponent(JOB)}`));
+    setState(await api(jobUrl()));
   } catch (e) {
     showBanner(e.message, true);
     pollTimer = setTimeout(load, 4000);
@@ -31,7 +33,10 @@ async function load() {
 
 function setState(s) {
   S = s;
+  clearTimeout(pollTimer);
   render();
+  if (S.captions && TL.on) TL.show(false, true);     // nothing to cut there
+  TL.update();
   if (BUSY.has(s.status.state)) pollTimer = setTimeout(load, 1500);
 }
 
@@ -191,7 +196,10 @@ function wordsText(a, b, max = 6) {
 }
 function jumpTo(wordId) {
   const w = (S.words || []).find(w => w.id >= wordId && !w.cut && w.t != null);
-  if (w && !previewStale()) { video.currentTime = w.t + 0.01; }
+  if (w) goTo(w.t + 0.01);
+}
+function goTo(t) {
+  if (TL.on) TL.seek(t); else if (!previewStale()) video.currentTime = t;
 }
 
 function zoomSelect(s) {
@@ -200,10 +208,8 @@ function zoomSelect(s) {
     ${s.layout === "face" ? "" : '<option value="off">no zoom</option>'}</select>`;
 }
 
-function renderSegments() {
-  const box = $("#segments");
-  if (!S.segments) { box.innerHTML = ""; return; }
-  box.innerHTML = S.segments.length ? S.segments.map(s => `
+function segRow(s) {
+  return `
     <div class="item">
       <span class="badge l-${s.layout}">${esc(s.id)}</span>
       <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
@@ -214,14 +220,17 @@ function renderSegments() {
           `<option value="${esc(c.id)}" ${c.id === s.media ? "selected" : ""}>${esc(c.id)} · ${esc(c.name)}</option>`).join("")}</select>
         ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}${s.zoom > 1 ? zoomSelect(s) : ""}`}
       <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
-    </div>`).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
+    </div>`;
 }
 
-function renderOverlays() {
-  const box = $("#overlays");
-  if (!S.overlays) { box.innerHTML = ""; return; }
-  if (!S.overlays.length) { box.innerHTML = '<div class="muted">No image cards. Select words to add a logo or photo.</div>'; return; }
-  box.innerHTML = S.overlays.map(o => `
+function renderSegments() {
+  const box = $("#segments");
+  if (!S.segments) { box.innerHTML = ""; return; }
+  box.innerHTML = S.segments.length ? S.segments.map(segRow).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
+}
+
+function ovCard(o) {
+  return `
     <div class="ov ${o.id === activeOv ? "active" : ""}" data-ov="${esc(o.id)}">
       <div class="item">
         <span class="badge">${esc(o.id)}</span>
@@ -242,7 +251,14 @@ function renderOverlays() {
         <a class="button" data-ovfind href="${findUrl(o.query)}" target="_blank" rel="noopener noreferrer" title="Find it yourself, copy the image, click this card and press Ctrl+V">Find ↗</a>
         <label class="button" title="Use your own image">Upload<input type="file" accept="image/*" data-ovup hidden></label>
       </div>
-    </div>`).join("");
+    </div>`;
+}
+
+function renderOverlays() {
+  const box = $("#overlays");
+  if (!S.overlays) { box.innerHTML = ""; return; }
+  if (!S.overlays.length) { box.innerHTML = '<div class="muted">No image cards. Select words to add a logo or photo.</div>'; return; }
+  box.innerHTML = S.overlays.map(ovCard).join("");
 }
 
 function renderMusic() {
@@ -308,7 +324,7 @@ function renderSelbar2() {
   $("#ovmedia").innerHTML = stills.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("");
   // Without screenshots or recordings only "just me" makes sense: hide the rest.
   const kind = $("#ovkind").value, img = kind === "image";
-  $("#lay").hidden = $("#blay").hidden = !media.length;
+  $("#lay").closest(".grp").hidden = !media.length;
   $("#ovq").placeholder = kind === "photo" ? "e.g. RTX 5090 graphics card" : "e.g. OpenAI, Claude, Gemini";
   $("#ovkind").querySelector('[value="image"]').hidden = !stills.length;
   $("#ovmedia").hidden = !img; $("#ovq").hidden = img || kind === "file";
@@ -372,6 +388,7 @@ function updateSelbar() {
   $("#brestore").disabled = !ready || !nCut;
   $("#bedit").disabled = !ready || !words.length;
   renderSelbar2();
+  TL.onSel();
 }
 
 function showBanner(msg, error = false) {
@@ -429,7 +446,7 @@ async function mutate(path, body, method) {
   busy = true;
   try {
     // Always POST with a JSON body (undo has no payload; without a body api() would send a GET).
-    const url = `/api/jobs/${encodeURIComponent(JOB)}${path}`;
+    const url = jobUrl(path);
     const res = method === "DELETE" ? await api(url, { method }) : await api(url, { json: body ?? {} });
     setState(res.state || res);
     return res;
@@ -450,6 +467,7 @@ function restoreSel() {
 function editCaption() {
   const ids = [...sel].sort((a, b) => a - b);
   if (!ids.length || S.status.state === "archived") return;
+  if (TL.on) return TL.editText();
   const words = ids.map(id => S.words[id]);
   const first = tbox.querySelector(`.w[data-id="${ids[0]}"]`);
   if (!first) return;
@@ -526,7 +544,7 @@ async function postForm(path, fd) {
   if (busy) return;
   busy = true;
   try {
-    const r = await fetch(`/api/jobs/${encodeURIComponent(JOB)}${path}`, { method: "POST", body: fd });
+    const r = await fetch(jobUrl(path), { method: "POST", body: fd });
     let data = null; try { data = await r.json(); } catch {}
     if (!r.ok) throw new Error((data && data.detail) || r.statusText);
     setState(data);
@@ -596,7 +614,7 @@ document.addEventListener("change", async e => {
   if (ov && e.target.matches("[data-ovup]") && e.target.files[0]) {
     const fd = new FormData(); fd.append("file", e.target.files[0]);
     try {
-      const r = await fetch(`/api/jobs/${encodeURIComponent(JOB)}/overlays/${encodeURIComponent(ov)}/upload`, { method: "POST", body: fd });
+      const r = await fetch(jobUrl(`/overlays/${encodeURIComponent(ov)}/upload`), { method: "POST", body: fd });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || r.statusText);
       setState(data);
@@ -643,7 +661,7 @@ document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");
   if (a) mutate("/review/apply", { index: +a.dataset.rvapply });
   const j = e.target.closest("[data-jumpt]");
-  if (j) { e.preventDefault(); if (!previewStale()) video.currentTime = +j.dataset.jumpt; }
+  if (j) { e.preventDefault(); goTo(+j.dataset.jumpt); }
 });
 
 $("#srt").onclick = () => { location.href = `/api/jobs/${encodeURIComponent(JOB)}/download/srt`; };
@@ -682,7 +700,7 @@ async function sendPrompt() {
   const t0 = Date.now(), tick = setInterval(() => { $("#send").textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
   busy = true;
   try {
-    const r = await api(`/api/jobs/${encodeURIComponent(JOB)}/ai`, { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: video.currentTime || null } });
+    const r = await api(jobUrl("/ai"), { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: (TL.on ? TL.t : video.currentTime) || null } });
     if (r.result.reply) log("ai", r.result.reply);
     r.result.notes.forEach(n => log("note", n));
     setState(r.state);

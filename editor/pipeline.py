@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from editor import agy, director, history, llm, loudness, music, polish
+from editor import agy, cuts, director, history, llm, loudness, music, polish
 from editor import brief as briefs
 from editor import captions as cap
 from editor import plan as visual
@@ -15,13 +15,18 @@ from editor.clean import clean, kept_ranges
 from editor.config import settings
 from editor.ingest import ingest
 from editor.job import Job
-from editor.models import Asset, Clip, EditPlan, Role, Transcript, Word
+from editor.models import Asset, Clip, EditPlan, Range, Role, Transcript, Word
 from editor.render import burn, render, snap
 from editor.roman import romanize_words
 from editor.timeline import place_words, total
 from editor.transcribe import transcribe
 
 log = logging.getLogger(__name__)
+
+
+def ranges_from_words(job: Job, clips: list[Clip], words: list[Word], pace: str) -> list[Range]:
+    """What stays, going by the words alone (without hand-made trims)."""
+    return snap(kept_ranges(words, clips, loudness.load(job, clips), pace), settings().video.fps)
 
 
 def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
@@ -41,7 +46,8 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
     wanted = briefs.load(job)
     pace = prev.pace if prev else wanted.pace
     kt = keep_together if keep_together is not None else (prev.keep_together if prev else [])
-    ranges = snap(kept_ranges(words, clips, loudness.load(job, clips), pace), settings().video.fps)
+    trims = prev.trims if prev else []
+    ranges = cuts.apply(ranges_from_words(job, clips, words, pace), trims, words, settings().video.fps)
     placed = place_words(words, ranges)
     plan = EditPlan(
         version=version,
@@ -55,6 +61,8 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
         hook_options=prev.hook_options if prev else [],
         look=prev.look if prev else wanted.look,
         pace=pace,
+        trims=trims,
+        splits=prev.splits if prev else [],
     )
     job.save("plan.json", plan)
     return plan

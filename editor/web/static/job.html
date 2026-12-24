@@ -12,6 +12,7 @@
     <a id="parent" hidden title="The long recording this clip comes from">← Recording</a>
     <b id="title"></b>
     <span id="pill" class="pill"></span>
+    <span class="seg2" data-full><button id="mtext" class="on" title="Edit by reading: the words are the video">Transcript</button><button id="mtime" title="Edit on tracks: drag cuts, captions, zooms and images">Timeline</button></span>
     <span class="grow"></span>
     <span id="disk" class="muted"></span>
     <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
@@ -40,7 +41,7 @@
       </div>
       <div id="meta" class="meta"></div>
 
-      <section class="panel" data-full>
+      <section class="panel" id="p-hook" data-full>
         <h3>Hook text</h3>
         <div class="row">
           <input id="hook" placeholder="Shown at the top for the first 3 s">
@@ -49,7 +50,7 @@
         <div id="hooks" class="chips"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" id="p-look">
         <h3>Captions<span data-full> &amp; pace</span></h3>
         <div id="look"></div>
         <div class="row" data-full style="margin-top:8px"><span class="muted">Pauses between words</span>
@@ -64,7 +65,7 @@
         <button id="capagain" title="Uses the saved transcript, so nothing is uploaded again. Undo brings the current captions back.">Make captions again</button>
       </section>
 
-      <section class="panel" data-full>
+      <section class="panel" id="p-music" data-full>
         <h3>Music</h3>
         <div id="music"></div>
       </section>
@@ -95,7 +96,7 @@
     </aside>
 
     <section class="right">
-      <section class="panel ai">
+      <section class="panel ai" id="p-ai">
         <h3>Ask AI to change anything <span class="muted hint" id="aihint">it knows the whole video, every take, and the words you select</span></h3>
         <div class="row">
           <textarea id="prompt" rows="2" placeholder='e.g. "I said the setup line three times, keep the second take instead of the third" · "yeh part hata do" (select words first) · "PS5 ka logo dikhao jab PlayStation bolu"'></textarea>
@@ -117,7 +118,7 @@
           <h3>Transcript</h3>
           <span class="muted" id="keyshint">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
         </div>
-        <div class="selwrap">
+        <div class="selwrap" id="selwrap">
         <div id="selbar" class="selbar">
           <span id="selinfo">Select words to cut, restore or fix captions</span>
           <button id="bcut" disabled>Cut (X)</button>
@@ -182,7 +183,38 @@
     </section>
   </main>
 
+  <section id="tl">
+    <div class="tlview"><div id="stage" class="stage">
+      <div class="lbox lmedia"><div class="cam"><canvas width="36" height="64"></canvas><video muted playsinline preload="auto"></video><img alt="" hidden></div></div>
+      <div class="lbox lface"><div class="cam"><canvas width="36" height="64"></canvas><video class="on" playsinline preload="auto"></video><video playsinline preload="auto"></video></div></div>
+      <div id="lcards"></div><div id="lcap"></div><div id="lhook" hidden></div><div id="lstate" class="vstate"></div>
+    </div></div>
+    <div class="tlside panel">
+      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="captions">Captions</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
+      <div data-pane="item"><div id="insp"></div><div id="dockwords" hidden></div></div>
+      <div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
+    </div>
+    <div class="tlai" id="dockai"></div>
+    <div class="tlbar">
+      <button id="tlplay" class="primary" title="Play (Space)">▶</button><span id="tltime">0:00.0</span>
+      <button id="tlsplit" title="Cut the piece in two at the playhead (S)">✂ Split</button>
+      <button id="tldel" title="Remove what is selected (Delete)">Delete</button>
+      <button id="tladdz" title="Zoom in on the selected words, or on what you say at the playhead (Z)">+ Zoom</button>
+      <button id="tladdi" title="Pop-up image on the selected words, or on what you say at the playhead (I)">+ Image</button>
+      <span class="muted keys">Space play · S split · Q / W trim start / end to playhead · Delete remove · Ctrl+Z undo</span>
+      <span class="grow"></span>
+      <button id="tlfit" title="Show the whole video">Fit</button><input type="range" id="tlzoom" min="0" max="100" value="0" title="Zoom the timeline (Ctrl + mouse wheel)" aria-label="Timeline zoom">
+    </div>
+    <div class="tlnames"><span></span><span>Zooms, layouts</span><span>Images</span><span>Captions</span><span>Video</span><span>Music</span></div>
+    <div id="tracks"><div id="tlin">
+      <div id="lruler"></div><div class="lane" id="lzoom"></div><div class="lane" id="limg"></div><div class="lane" id="lcaps"></div><div class="lane" id="lvid"></div><div class="lane" id="lmus"></div>
+      <div id="head"></div></div></div>
+    <div id="tlwait" class="muted">Loading…</div>
+    <div id="tltip" hidden></div>
+  </section>
+
   <script src="/static/common.js"></script>
+  <script src="/static/timeline.js"></script>
   <script src="/static/job.js"></script>
 </body>
 </html>

@@ -79,6 +79,19 @@ class Range(BaseModel):
         return self.end - self.start
 
 
+class Trim(Range):
+    """A hand-made cut on the timeline: this stretch stays (keep) or goes, whatever the words say."""
+
+    keep: bool
+
+
+class Split(BaseModel):
+    """Where the user split a piece in two. Only for show until one side is trimmed or deleted."""
+
+    clip: str
+    t: float
+
+
 LAYOUTS = ("face", "cutaway", "split", "bubble")
 
 
@@ -128,6 +141,7 @@ class Overlay(BaseModel):
     position: str = "top"        # top | center
     candidates: list[str] = Field(default_factory=list)  # asset ids, best first
     asset: str | None = None     # chosen asset id
+    max_s: float = 5.0           # longest it stays up; raised when stretched by hand on the timeline
 
 
 class Asset(BaseModel):
@@ -166,5 +180,7 @@ class EditPlan(BaseModel):
     hook_options: list[str] = Field(default_factory=list)  # suggestions to pick from
     look: Look = Field(default_factory=Look)
     pace: str = "normal"         # how much of the pauses stays: relaxed | normal | snappy
+    trims: list[Trim] = Field(default_factory=list)    # cuts made by hand on the timeline (cuts.py)
+    splits: list[Split] = Field(default_factory=list)
     # Set only for captions-only videos (subtitles.py): hinglish | hindi | english.
     language: str | None = None

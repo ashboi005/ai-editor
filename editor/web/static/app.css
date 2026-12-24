@@ -246,3 +246,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 #notes .warn { margin: 8px 0; }
 @media (max-width: 640px) { .modes { grid-template-columns: 1fr; } .topic { flex-direction: column; } .topic .side { justify-items: start; } }
 .banner.check { flex-wrap: wrap; box-sizing: border-box; max-width: 100%; } .banner.check > :first-child { flex: 1 1 320px; min-width: 0; }
+.brief, #clipsform, [data-rows], .topics { grid-template-columns: minmax(0, 1fr); min-width: 0; } .bgrid select, .fill select { min-width: 0; max-width: 100%; }
+.home, #brief, #redobrief, .bgrid label { grid-template-columns: minmax(0, 1fr); } .home > *, .bgrid > * { min-width: 0; }
+.tbar .row { flex-wrap: wrap; } .tbar select { max-width: 100%; min-width: 0; }
+#jobs, .jobs { min-width: 0; } a.job { min-width: 0; } a.job > * { min-width: 0; } .jname { overflow-wrap: anywhere; }
+@media (max-width: 640px) { a.job { flex-wrap: wrap; } .top { flex-wrap: wrap; } .top b { overflow-wrap: anywhere; min-width: 0; } }

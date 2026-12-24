@@ -245,3 +245,4 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .topic .side { display: grid; gap: 6px; justify-items: end; align-content: start; max-width: 220px; } .topic .pill { text-align: right; border-radius: 10px; }
 #notes .warn { margin: 8px 0; }
 @media (max-width: 640px) { .modes { grid-template-columns: 1fr; } .topic { flex-direction: column; } .topic .side { justify-items: start; } }
+.banner.check { flex-wrap: wrap; box-sizing: border-box; max-width: 100%; } .banner.check > :first-child { flex: 1 1 320px; min-width: 0; }

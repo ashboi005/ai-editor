@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from statistics import median
 
 from editor.job import Job
 from editor.models import Clip
@@ -18,6 +19,7 @@ log = logging.getLogger(__name__)
 FPS = 2
 LONG_SIDE = 480
 NEAR_S = 2.0          # a face seen this close in time still counts (turned head, motion blur)
+STILL_S = 45.0        # how far to look for the usual place of a head that isn't found
 HAIR = 0.2            # the detector's box starts at the forehead: extend it up by this much
 MIN_SCALE = 0.5       # never shrink a card below this
 
@@ -68,6 +70,19 @@ def to_output(box: Box, clip: Clip, zoom: float, W: int, H: int) -> Box:
             box[2] * clip.width * k + dx, box[3] * clip.height * k + dy)
 
 
+def usual(near: list[tuple[float, Box]]) -> list[Box]:
+    """The detector loses a bowed or turned head for many seconds. If the speaker hardly moved in
+    the detections around that time, they are still there."""
+    around = [x for d, x in sorted(near, key=lambda h: h[0])[:9] if d <= STILL_S]
+    if len(around) < 5:
+        return []
+    for a, b in ((0, 2), (1, 3)):
+        mid = [(x[a] + x[b]) / 2 for x in around]
+        if max(mid) - min(mid) > 0.2:
+            return []
+    return [tuple(median(x[i] for x in around) for i in range(4))]
+
+
 def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: int, H: int) -> Box | None:
     """The area the head covers (output pixels, hair included) while a card is up; None = no face."""
     boxes = []
@@ -81,7 +96,7 @@ def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: 
         hits = [x for t, x in seen if s0 - 0.5 <= t <= s1 + 0.5]
         if not hits:
             near = [(min(abs(t - s0), abs(t - s1)), x) for t, x in seen]
-            hits = [x for d, x in near if d <= NEAR_S]
+            hits = [x for d, x in near if d <= NEAR_S] or usual(near)
         here = [to_output(x, clip, 1.0, W, H) for x in hits]
         move = for_segment(job, p.seg, pieces, clips, W, H, 30)
         # Zoomed: stay clear of the head at full zoom, and before the move gets there.

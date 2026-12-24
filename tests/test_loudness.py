@@ -80,3 +80,12 @@ def test_face_position_follows_crop_and_zoom():
     assert faces.to_output((.25, .25, .75, .5), clip, 1.0, 1080, 1920) == (270, 480, 810, 960)
     x0, y0, *_ = faces.to_output((.25, .25, .75, .5), clip, 1.2, 1080, 1920)
     assert x0 < 270 and y0 < 480
+
+
+def test_a_lost_face_is_assumed_to_stay_put():
+    from editor import faces
+    still = [(t, (.3 + t / 1000, .3, .5 + t / 1000, .6)) for t in range(4, 16)]
+    assert faces.usual(still) == [(.308, .3, .508, .6)]
+    assert faces.usual(still[:4]) == []                                    # too few to be sure
+    assert faces.usual([(t + 60, b) for t, b in still]) == []              # too long ago
+    assert faces.usual([(t, (t / 20, .3, t / 20 + .2, .6)) for t in range(4, 16)]) == []    # moves around

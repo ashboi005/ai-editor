@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 # Card limits at final resolution (1080x1920).
 MAX_W, MAX_H = 840, 640
@@ -34,12 +34,27 @@ def _with_shadow(card: Image.Image) -> Image.Image:
     return out
 
 
+def on_white(img: Image.Image) -> Image.Image:
+    """A logo that is entirely white (Unity's, Apple's) would vanish on the white card: make it dark."""
+    img = img.convert("RGBA")
+    r, g, b, a = img.split()
+    seen = a.point(lambda v: 255 if v > 128 else 0)
+    darkest = ImageChops.darker(ImageChops.darker(r, g), b)
+    hist = darkest.histogram(seen)
+    n = sum(hist)
+    if not n or sum(hist[225:]) < 0.99 * n:
+        return img
+    dark = Image.new("RGBA", img.size, (17, 17, 17, 255))
+    dark.putalpha(a)
+    return dark
+
+
 def logo_row(logos: list[Image.Image]) -> Image.Image:
     """Several logos side by side at equal visual size, on a transparent strip."""
     w = len(logos) * GROUP_BOX + (len(logos) - 1) * GROUP_GAP
     row = Image.new("RGBA", (w, GROUP_BOX), (0, 0, 0, 0))
     for i, img in enumerate(logos):
-        img = img.convert("RGBA")
+        img = on_white(img)
         box = img.getchannel("A").getbbox()
         img = img.crop(box) if box else img
         k = GROUP_BOX / max(img.size)
@@ -66,7 +81,7 @@ def name_image(name: str) -> Image.Image:
 def lockup(symbol: Image.Image, name: Image.Image) -> Image.Image:
     """Symbol above its written name, on a transparent background."""
     def fit(img: Image.Image, w: int, h: int) -> Image.Image:
-        img = img.convert("RGBA")
+        img = on_white(img)
         img = img.crop(img.getchannel("A").getbbox() or (0, 0, *img.size))
         k = min(w / img.width, h / img.height)
         return img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
@@ -88,7 +103,7 @@ def make_card(src: Path, dest: Path, kind: str) -> Path:
             img.thumbnail((MAX_W - LOGO_PAD * 2, MAX_H), Image.LANCZOS)
         w, h = img.width + LOGO_PAD * 2, img.height + LOGO_PAD * 2
         card = Image.new("RGBA", (w, h), (255, 255, 255, 255))
-        card.alpha_composite(img, (LOGO_PAD, LOGO_PAD))
+        card.alpha_composite(on_white(img), (LOGO_PAD, LOGO_PAD))
     else:
         img.thumbnail((MAX_W, MAX_H), Image.LANCZOS)
         card = Image.new("RGBA", img.size, (255, 255, 255, 255))  # flatten transparency on white

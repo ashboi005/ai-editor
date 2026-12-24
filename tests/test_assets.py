@@ -276,3 +276,18 @@ def test_symbol_only_logo_also_comes_with_its_name(job):
     ov = Overlay(id="o1", at_word=1, until_word=2, kind="logo", query="PlayStation")
     new = assets.fetch(job, ov, keep=2)
     assert [a.title for a in new] == ["PlayStation", "PlayStation (symbol + name)"]
+
+
+def test_white_logos_stay_visible_on_the_white_card(tmp_path):
+    from PIL import Image, ImageDraw
+    from editor import cards
+    white = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(white).ellipse((40, 40, 160, 160), fill=(255, 255, 255, 255))
+    assert cards.on_white(white).getpixel((100, 100)) == (17, 17, 17, 255)
+    assert cards.on_white(white).getpixel((2, 2))[3] == 0
+    two = white.copy()
+    ImageDraw.Draw(two).rectangle((90, 90, 110, 110), fill=(200, 30, 30, 255))
+    assert cards.on_white(two).getpixel((60, 100)) == (255, 255, 255, 255)      # has a colour of its own
+    white.save(tmp_path / "w.png")
+    card = Image.open(cards.make_card(tmp_path / "w.png", tmp_path / "c.png", "logo"))
+    assert card.getpixel((card.width // 2, card.height // 2 - 5))[0] < 40

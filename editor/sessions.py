@@ -19,6 +19,7 @@ from editor.brief import Brief
 from editor.config import settings
 from editor.job import Job
 from editor.models import Clip, Role, Transcript, Word
+from editor.roman import romanize_words
 from editor.transcribe import transcribe_long
 
 log = logging.getLogger(__name__)
@@ -118,7 +119,7 @@ Return:
   * spans: every stretch of lines that belongs to this clip, inclusive.
 - others: up to 6 further topics worth a clip that you are not making now (same format, wanted = 0).
 - missing: one short sentence for each wanted topic that isn't really talked about in the recording. Never stretch something unrelated to fit.
-- summary: one or two sentences for the creator on what you found.
+- summary: one or two plain sentences for the creator on what you found. Never mention line numbers.
 
 How to choose spans:
 - Search the WHOLE recording for each topic, including short returns to it long after the main part. Join all of it into one clip, and leave out the other topics in between.
@@ -243,7 +244,9 @@ def prepare(job: Job, files: list[Path], r: Request, fixture: Path | None = None
                           duration=float(info["format"].get("duration") or 0), audio=flac.relative_to(job.dir).as_posix()))
     job.save("clips.json", clips)
     job.set_status("processing", "transcribe", "Transcribing speech (a few minutes for a long recording)")
-    transcribe_long(job, clips, fixture=fixture)
+    t = transcribe_long(job, clips, fixture=fixture)
+    romanize_words(t.words, use_llm=bool(llm.available()))      # once here, not again for every clip
+    job.save("transcript.json", t)
 
 
 def _pieces(spans: list[tuple[int, int]], by_id: dict[int, Word]) -> list[tuple[str, float, float, list[Word]]]:
@@ -306,6 +309,7 @@ def make_clip(session: Job, topic_id: str) -> Job:
             if x.id == topic_id:
                 x.job = child.id
         session.save("session.json", s)
+    child.set_status("new")
     return child
 
 

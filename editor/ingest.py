@@ -56,7 +56,8 @@ def proxy(src: Path, dest: Path, clip: Clip, job: Job, start: float = 0.0, lengt
         args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2"]
         if length is not None:
             args += ["-af", "aresample=async=1:first_pts=0"]
-    ff.run(args + ["-movflags", "+faststart", str(dest)])
+    with ff.heavy():
+        ff.run(args + ["-movflags", "+faststart", str(dest)])
     clip.media = dest.relative_to(job.dir).as_posix()
     # Re-probe the proxy: its duration is what all timestamps refer to.
     info = ff.probe(dest)

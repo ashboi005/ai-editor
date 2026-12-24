@@ -69,9 +69,13 @@ def recent(n: int = 5) -> list[str]:
         return []
 
 
+_usage_lock = threading.Lock()
+
+
 def mark_used(track: str) -> None:
-    hist = recent(50) + [track]
-    _usage_path().write_text(json.dumps(hist[-50:]), encoding="utf-8")
+    with _usage_lock:
+        hist = recent(50) + [track]
+        _usage_path().write_text(json.dumps(hist[-50:]), encoding="utf-8")
 
 
 def pick(mood: str, energy: str, length: float, exclude: str | None = None,

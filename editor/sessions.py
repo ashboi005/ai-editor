@@ -53,6 +53,7 @@ class Topic(BaseModel):
     seconds: float = 0.0             # speech found, before the edit
     target: int | None = None        # wanted length of the finished clip
     job: str | None = None           # the video made from it
+    asked: bool = False              # waiting to be cut out
 
 
 class Session(BaseModel):
@@ -117,9 +118,11 @@ Return:
   * title: 3-6 words, Roman letters. about: one or two sentences on what the clip says, with names spelled right. why: max 12 words on why it works as a Short.
   * wanted: number of the creator's clip line this answers, 0 if none.
   * spans: every stretch of lines that belongs to this clip, inclusive.
-- others: up to 6 further topics worth a clip that you are not making now (same format, wanted = 0).
+- others: up to 6 further topics worth a clip that you are not making now (same format, wanted = 0). Never something the creator asked for.
 - missing: one short sentence for each wanted topic that isn't really talked about in the recording. Never stretch something unrelated to fit.
 - summary: one or two plain sentences for the creator on what you found. Never mention line numbers.
+
+Every clip line that names a topic must be in clips with its number in wanted, even when other topics are stronger. Only one that really isn't talked about is left out and goes in missing.
 
 How to choose spans:
 - Search the WHOLE recording for each topic, including short returns to it long after the main part. Join all of it into one clip, and leave out the other topics in between.
@@ -131,13 +134,25 @@ How to choose spans:
 - Keep the spans in the order they were said, unless the creator asks for something else."""
 
 
+def _named(r: Request) -> int:
+    return sum(1 for w in r.wants if w.topic.strip())
+
+
+def _limit(r: Request) -> int:
+    """How many clips are made right away. Every topic the creator names is one of them."""
+    return max(r.count or AUTO_CLIPS, _named(r))
+
+
 def _wishes(r: Request, made: list[Topic]) -> str:
     def long(s: int | None) -> str:
         return f"about {s} s" if s else "as long as the topic needs"
     rows = [f"{i}. about: {w.topic.strip() or '(you choose a strong topic)'}; finished length {long(w.seconds or r.seconds)}"
-            for i, w in enumerate(r.wants[:r.count or None], start=1)]
-    n = (f"Number of clips: exactly {r.count} (fewer only if the recording really doesn't have them)" if r.count
-         else f"Number of clips: you decide, at most {AUTO_CLIPS}; only good ones")
+            for i, w in enumerate(r.wants, start=1)]
+    named = _named(r)
+    n = (f"Number of clips: exactly {_limit(r)} (fewer only if the recording really doesn't have them)"
+         if r.count or named >= AUTO_CLIPS
+         else f"Number of clips: one for each of the {named} clip lines, plus your own picks up to {AUTO_CLIPS} in total; only good ones"
+         if named else f"Number of clips: you decide, at most {AUTO_CLIPS}; only good ones")
     return (f"What the creator wants\n{n}\nFinished length unless a line says otherwise: {long(r.seconds)}\n"
             + ("Clip lines:\n" + "\n".join(rows) + "\n" if any(w.topic.strip() or w.seconds for w in r.wants) else "")
             + f"In their own words: {r.brief.prompt.strip() or '(nothing extra)'}\n"
@@ -201,7 +216,7 @@ def find_topics(job: Job, r: Request) -> tuple[list[Topic], list[Topic]]:
     ids = [int(t.id[1:]) for t in old.topics]
     n = max(ids, default=0)
 
-    def topics(raw: list[dict]) -> list[Topic]:
+    def topics(raw: list[dict]) -> list[tuple[int, Topic]]:
         nonlocal n
         out = []
         for c in raw:
@@ -212,15 +227,32 @@ def find_topics(job: Job, r: Request) -> tuple[list[Topic], list[Topic]]:
             n += 1
             k = c.get("wanted") or 0
             want = r.wants[k - 1] if 0 < k <= len(r.wants) else Want()
-            out.append(Topic(id=f"t{n}", title=str(c.get("title") or "Clip")[:60], about=str(c.get("about", ""))[:400],
-                             why=str(c.get("why", ""))[:120], spans=spans, seconds=sec, target=want.seconds or r.seconds))
+            named = k if want.topic.strip() else 0
+            out.append((named, Topic(id=f"t{n}", title=str(c.get("title") or "Clip")[:60], about=str(c.get("about", ""))[:400],
+                             why=str(c.get("why", ""))[:120], spans=spans, seconds=sec, target=want.seconds or r.seconds)))
         return out
-    now = topics(data.get("clips", []))
-    limit = r.count or AUTO_CLIPS
-    later = now[limit:] + topics(data.get("others", []))[:6]
-    now = now[:limit]
+    best, others = topics(data.get("clips", [])), topics(data.get("others", []))
+    # What the creator named always comes first, wherever the AI put it; the rest fills up.
+    first = {}
+    for k, t in best + others:
+        if k:
+            first.setdefault(k, t.id)
+    room = _limit(r) - len(first)
+    now, later = [], []
+    for k, t in best:
+        if t.id not in first.values():
+            room -= 1
+        (now if t.id in first.values() or room >= 0 else later).append(t)
+    now += [t for _, t in others if t.id in first.values()]
+    later += [t for _, t in others if t.id not in first.values()][:6]
+    for t in now:
+        t.asked = True
+    missing = [str(m)[:300] for m in data.get("missing", [])]
+    if not missing and len(now) < _named(r):
+        missing = [f"No clip came back for \"{w.topic.strip()}\". Try it again below, in other words."
+                   for k, w in enumerate(r.wants, start=1) if w.topic.strip() and k not in first][:_named(r) - len(now)]
     job.save("session.json", Session(request=r, topics=made + now + later, summary=str(data.get("summary", ""))[:600],
-                                     notes=[str(m)[:300] for m in data.get("missing", [])][:MAX_CLIPS]))
+                                     notes=missing[:MAX_CLIPS]))
     return now, later
 
 
@@ -307,10 +339,27 @@ def make_clip(session: Job, topic_id: str) -> Job:
         s = load(session)
         for x in s.topics:
             if x.id == topic_id:
-                x.job = child.id
+                x.job, x.asked = child.id, False
         session.save("session.json", s)
     child.set_status("new")
     return child
+
+
+def ask(session: Job, topic_id: str, on: bool = True) -> bool:
+    """Mark a topic as waiting to be cut out (or not any more). False if nothing changed: it
+    already waits, or its video exists."""
+    with session.lock:
+        s = load(session)
+        t = next(x for x in s.topics if x.id == topic_id)
+        if t.asked == on or (on and t.job and (session.dir.parent / t.job).is_dir()):
+            return False
+        t.asked = on
+        session.save("session.json", s)
+        return True
+
+
+def waiting(session: Job) -> list[str]:
+    return [t.id for t in load(session).topics if t.asked]
 
 
 def ui(job: Job) -> dict:
@@ -327,7 +376,7 @@ def ui(job: Job) -> dict:
                 child = {"id": j.id, "status": j.status()}
             except FileNotFoundError:
                 pass                      # deleted: it can be made again
-        out.append({**t.model_dump(exclude={"spans", "job"}), "child": child,
+        out.append({**t.model_dump(exclude={"spans", "job"}), "child": child, "waiting": t.asked and not child,
                     "times": [f"{clock(words[a].start)}–{clock(words[b].end)}" for a, b in t.spans if a in words and b in words],
                     "text": " ".join(words[i].shown for a, b in t.spans for i in range(a, b + 1) if i in words)[:600]})
     return {"topics": out, "summary": s.summary, "notes": s.notes, "request": s.request.model_dump(),

@@ -35,6 +35,7 @@ from editor.worker import Worker
 STATIC = Path(__file__).parent / "static"
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+AGAIN = "Starting again after a restart"
 
 
 # On the timeline the page plays the edit itself (?live=1): changes need no preview render, and
@@ -215,18 +216,29 @@ def _reviewers() -> list[str]:
 
 
 def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> FastAPI:
-    worker = worker or Worker()
+    worker = worker or Worker(parallel=int(settings().web.get("parallel_videos", 3)))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         worker.start()
-        # A job interrupted by a server restart would otherwise look busy forever.
-        for job in Job.all():
-            st = job.status().get("state")
-            if st in ("queued", "processing", "rendering"):
+        # A job interrupted by a server restart would otherwise look busy forever. Clips of a long
+        # recording have everything they need, so they just start again.
+        for job in reversed(Job.all()):
+            status = job.status()
+            if status.get("state") in ("queued", "processing", "rendering"):
+                if status.get("parent") and not status.get("preview_file"):
+                    if job.has("transcript.json") and job.has("clips.json"):
+                        job.set_status("queued", "process", AGAIN)
+                        edit_clip(job)
+                    else:       # half cut out: its topic is still waiting and is cut again
+                        shutil.rmtree(job.dir, ignore_errors=True)
+                    continue
                 usable = job.has("plan.json") or (sessions.is_session(job) and sessions.load(job).topics)
                 job.set_status("ready" if usable else "error",
                                message="Interrupted by a server restart")
+            if sessions.is_session(job):
+                for tid in sessions.waiting(job):
+                    cut_out(job, tid)
         stop = threading.Event()
 
         def purger():
@@ -250,7 +262,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         def task():
             job.set_status("rendering", quality, f"Rendering {quality}")
             render_job(job, quality)
-        worker.submit(job, f"render-{quality}", task, coalesce=True,
+        worker.submit(job, f"render-{quality}", task, coalesce=True, quick=True,
                       queued_message=f"{quality.title()} render queued")
 
     def state(job: Job) -> dict:
@@ -274,6 +286,13 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             out.append(dest)
         return out
 
+    def edit_clip(child: Job) -> None:
+        worker.submit(child, "process", lambda: process_ready(child), queued_message="Waiting for its turn to be edited")
+
+    def cut_out(session: Job, tid: str) -> None:
+        worker.submit(session, f"make-{tid}", lambda: make_clips(session, [tid]), quick=True,
+                      queued_message="Waiting to cut out more clips")
+
     def make_clips(session: Job, ids: list[str]) -> None:
         """Cut the topics out now, then queue one normal edit per clip."""
         failed = []
@@ -284,8 +303,12 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             except Exception as e:  # noqa: BLE001 - one bad clip must not stop the others
                 logging.getLogger(__name__).exception("clip %s failed", tid)
                 failed.append(str(e))
+                sessions.ask(session, tid, False)
                 continue
-            worker.submit(child, "process", lambda c=child: process_ready(c), queued_message="Waiting for its turn to be edited")
+            edit_clip(child)
+        if sessions.waiting(session):       # asked for meanwhile: those are queued already
+            session.set_status("queued", "make", "Waiting to cut out more clips")
+            return
         session.set_status("ready", message=f"{len(ids) - len(failed)} clip(s) on their way"
                            + (f", {len(failed)} failed: {failed[0]}" if failed else ""))
 
@@ -504,11 +527,13 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         worker.submit(job, "captions", lambda: subtitles.again(job, r), queued_message="Waiting to make the captions")
         return state(job)
 
-    def recording(job_id: str) -> Job:
+    def recording(job_id: str, more: bool = False) -> Job:
+        """more: only another clip is wanted, which can line up behind clips being cut out."""
         job = get_job(job_id)
         if not sessions.is_session(job) or not job.has("transcript.json"):
             raise HTTPException(400, "This isn't a finished recording.")
-        if job.status().get("state") in ("queued", "processing"):
+        st = job.status()
+        if st.get("state") in ("queued", "processing") and not (more and st.get("stage", "").startswith(("cut", "make"))):
             raise HTTPException(409, "Still busy with this recording")
         if not all(Path(c.src).exists() for c in job.load("clips.json", list[Clip])):
             raise HTTPException(400, "The recording was deleted to free space. Upload it again to make more clips.")
@@ -522,10 +547,11 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/sessions/{job_id}/make/{topic_id}")
     def post_make(job_id: str, topic_id: str):
-        job = recording(job_id)
+        job = recording(job_id, more=True)
         if topic_id not in {t.id for t in sessions.load(job).topics}:
             raise HTTPException(404, "No such topic")
-        worker.submit(job, f"make-{topic_id}", lambda: make_clips(job, [topic_id]), queued_message="Waiting to cut this clip")
+        if sessions.ask(job, topic_id):
+            cut_out(job, topic_id)
         return state(job)
 
     @app.get("/api/jobs/{job_id}")
@@ -777,7 +803,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             job.set_status("rendering", "export", "Building DaVinci/Premiere export")
             export.export_bundle(job)
             job.set_status("ready", message="Export ready")
-        worker.submit(job, "export", task, coalesce=True, queued_message="Export queued")
+        worker.submit(job, "export", task, coalesce=True, quick=True, queued_message="Export queued")
         return state(job)
 
     @app.delete("/api/jobs/{job_id}")

@@ -11,14 +11,17 @@ async function load() {
   catch (e) { $("#info").textContent = e.message; timer = setTimeout(load, 4000); }
 }
 
+// More clips can line up while others are being cut out, but not while topics are being looked for.
+const canMake = () => S.session.has_recording && (!BUSY.has(S.status.state) || /^(cut|make)/.test(S.status.stage || ""));
+
 function card(t) {
   const c = t.child, st = c?.status.state, busy = c && BUSY.has(st);
-  const state = !c ? "" : `<span class="pill ${esc(st)}">${esc(busy ? c.status.message || st : c.status.awaiting && st === "ready" ? "check the cut" : st)}</span>`;
+  const state = t.waiting ? `<span class="pill queued">Waiting to be cut out</span>` : !c ? "" : `<span class="pill ${esc(st)}">${esc(busy ? c.status.message || st : c.status.awaiting && st === "ready" ? "check the cut" : st)}</span>`;
   const text = `<b>${esc(t.title)}</b> <span class="muted small">${t.target ? `aiming for ${fmtTime(t.target)}, ` : ""}from ${fmtTime(t.seconds)} of talk at ${esc(t.times.slice(0, 5).join(", "))}${t.times.length > 5 ? ` and ${t.times.length - 5} more` : ""}</span>
     <div>${esc(t.about)}</div><details><summary class="muted small">What's said</summary><div class="small">${esc(t.text)}${t.text.length >= 600 ? "…" : ""}</div></details>`;
   return `<div class="topic"><div class="grow">${text}</div><div class="side">${state}
     ${c ? `<a class="button ${st === "ready" ? "primary" : ""}" href="/job/${encodeURIComponent(c.id)}">Open</a>`
-        : `<button data-make="${esc(t.id)}" ${BUSY.has(S.status.state) || !S.session.has_recording ? "disabled" : ""}>Make this clip</button>`}</div></div>`;
+        : t.waiting ? "" : `<button data-make="${esc(t.id)}" ${canMake() ? "" : "disabled"}>Make this clip</button>`}</div></div>`;
 }
 
 let shown = "";
@@ -28,13 +31,13 @@ function show(s) {
   $("#pill").className = "pill " + st; $("#pill").textContent = busy ? s.status.message || st : st;
   $("#info").textContent = [ss.duration ? `${fmtTime(ss.duration)} recording` : "", st === "error" ? "" : ss.summary].filter(Boolean).join(" · ");
   const at = STEPS.findIndex(([k]) => k === s.status.stage);
-  $("#stages").innerHTML = busy ? `<div class="stages">${STEPS.map(([k, l], i) => `<div class="stage ${i < at ? "done" : i === at ? "active" : ""}">${i < at ? "✓" : i === at ? "●" : "○"} ${l}</div>`).join("")}</div>` : "";
+  $("#stages").innerHTML = busy && !/^make/.test(s.status.stage || "") ? `<div class="stages">${STEPS.map(([k, l], i) => `<div class="stage ${i < at ? "done" : i === at ? "active" : ""}">${i < at ? "✓" : i === at ? "●" : "○"} ${l}</div>`).join("")}</div>` : "";
   $("#notes").innerHTML = (st === "error" || (!busy && !ss.topics.some(t => t.child)) ? `<div class="warn">${esc(s.status.message)}</div>` : "")
     + ss.notes.map(n => `<div class="warn">${esc(n)}</div>`).join("");
-  const key = JSON.stringify([ss.topics, busy, ss.has_recording]);
+  const key = JSON.stringify([ss.topics, canMake()]);
   if (key !== shown) {      // keep opened "What's said" boxes open while nothing changed
     shown = key;
-    const made = ss.topics.filter(t => t.child), others = ss.topics.filter(t => !t.child);
+    const made = ss.topics.filter(t => t.child || t.waiting), others = ss.topics.filter(t => !t.child && !t.waiting);
     $("#made").innerHTML = made.map(card).join("");
     $("#others").innerHTML = others.map(card).join("");
     $("#otherbox").hidden = !others.length;
@@ -47,7 +50,7 @@ function show(s) {
   }
   $("#cleanup").disabled = busy || !ss.has_recording; $("#del").disabled = busy;
   showDisk();
-  if (busy || ss.topics.some(t => t.child && BUSY.has(t.child.status.state))) timer = setTimeout(load, 2500);
+  if (busy || ss.topics.some(t => t.waiting || t.child && BUSY.has(t.child.status.state))) timer = setTimeout(load, 2500);
 }
 
 const call = async (path, json) => {

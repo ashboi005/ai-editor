@@ -146,11 +146,12 @@ function captionsForm(box, start) {
 }
 
 // Clips mode: how many clips, and what each is about ("Clip 2 is about ___, about ___ long").
+const AUTO_COUNT = "as many good clips as the AI finds (up to 5)";
 const CLIP_LENGTHS = [["", "as long as it needs"], ["30", "30 seconds"], ["45", "45 seconds"], ["60", "1 minute"], ["90", "1½ minutes"], ["170", "just under 3 minutes"]];
 function clipsForm(box, start = { count: 0, seconds: 60, wants: [] }) {
   let wants = start.wants.map(w => ({ topic: w.topic, seconds: w.seconds == null ? "" : String(w.seconds) }));
   box.innerHTML = `
-    <div class="fill">Make <select data-c="count">${opts([["0", "as many good clips as the AI finds (up to 5)"], ...Array.from({ length: 10 }, (_, i) => [String(i + 1), `${i + 1} clip${i ? "s" : ""}`])], String(start.count))}</select>
+    <div class="fill">Make <select data-c="count">${opts([["0", AUTO_COUNT], ...Array.from({ length: 10 }, (_, i) => [String(i + 1), `${i + 1} clip${i ? "s" : ""}`])], String(start.count))}</select>
       <span>each about</span> <select data-c="seconds">${opts(CLIP_LENGTHS, start.seconds == null ? "" : String(start.seconds))}</select></div>
     <div data-rows></div>
     <button type="button" data-add>+ Name a topic</button>`;
@@ -161,6 +162,7 @@ function clipsForm(box, start = { count: 0, seconds: 60, wants: [] }) {
       <select data-w="seconds" title="Length of this clip">${opts([["same", "same length"], ...CLIP_LENGTHS.slice(1)], w.seconds || "same")}</select>
       <button type="button" class="x" data-rm title="Remove this line">✕</button></div>`).join("");
     box.querySelector("[data-add]").hidden = wants.length >= 10;
+    count.options[0].textContent = !wants.length ? AUTO_COUNT : wants.length < 5 ? "every topic below, plus the AI's picks (5 in total)" : "every topic below";
   }
   count.onchange = () => {   // one line per clip; lines with something in them are never thrown away
     const n = +count.value;

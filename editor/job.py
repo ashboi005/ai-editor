@@ -42,10 +42,12 @@ class Job:
         base = f"{stamp}-{slug}" if slug else stamp
         root = jobs_root()
         jid, n = base, 2
-        while (root / jid).exists():
-            jid, n = f"{base}-{n}", n + 1
-        (root / jid).mkdir()
-        return cls(root / jid)
+        while True:
+            try:
+                (root / jid).mkdir()
+                return cls(root / jid)
+            except FileExistsError:
+                jid, n = f"{base}-{n}", n + 1
 
     @classmethod
     def open(cls, ref: str) -> "Job":

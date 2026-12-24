@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from editor import agy, cuts, director, history, llm, loudness, music, polish
+from editor import agy, cuts, director, history, llm, loudness, music, polish, ff
 from editor import brief as briefs
 from editor import captions as cap
 from editor import plan as visual
@@ -91,11 +91,16 @@ def render_job(job: Job, quality: str = "preview") -> Path:
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
     name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
-    if plan.language:
-        out = burn(job, clips[0], quality, name, on.font_file)
-    else:
-        out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
-                     music=music.resolve(plan.music))
+    st = job.status()
+
+    def say(message: str) -> None:
+        job.set_status(st["state"], st.get("stage", ""), message)
+    with ff.heavy(lambda: say("Waiting for another video to finish rendering"), lambda: say(st.get("message", ""))):
+        if plan.language:
+            out = burn(job, clips[0], quality, name, on.font_file)
+        else:
+            out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
+                         music=music.resolve(plan.music))
     job.set_status("ready", message=f"{quality} rendered",
                    **{f"{quality}_version": plan.version, f"{quality}_file": name})
     for old in (job.dir / "out").glob(f"{quality}*.mp4"):

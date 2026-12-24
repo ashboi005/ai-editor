@@ -62,12 +62,16 @@ Without Tailscale the editor is only reachable on the PC itself. With it, it bin
 
 **Processing** runs ingest → transcribe → rule cleanup → **AI director** (reads the brief and the whole recording, decides what stays) → caption spelling (lighter model) → *optional stop to check the cut* → plan (layouts, image cards, zooms, music, 3 hooks) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
 
+**Several at once:** up to 3 videos are edited side by side (`parallel_videos`), with up to 3 Antigravity sessions (`agy_sessions`). Renders take turns because one uses most of the PC. Renders you ask for go ahead of waiting edits.
+
 ### Clips mode
 
-1. Say how many clips you want (or let the AI decide, up to 5) and how long. Name a topic and length per clip if you like, and add anything else in the prompt.
+1. Say how many clips you want (or let the AI decide, up to 5) and how long. Name a topic and length per clip if you like: every topic you name is made, up to 10. Add anything else in the prompt.
 2. The recording is transcribed once, in 10-minute parts. The AI reads all of it and collects everything said about each topic, even when it is spread out.
 3. Each topic is cut out of the recording and becomes a video of its own, edited by the normal pipeline with your brief.
-4. The recording's page lists the clips, plus other topics it found that you can make with one click. **Look for more clips** searches again without uploading or transcribing again.
+4. The recording's page lists the clips, plus other topics it found that you can make with one click; several can wait in line. **Look for more clips** searches again without uploading or transcribing again.
+
+If the editor is closed or restarted, clips that were waiting or being edited start again by themselves.
 
 The recording stays on disk until you delete it there, or 7 days without changes. Finished clips don't need it. Saving an upload briefly needs about twice the recording's size.
 

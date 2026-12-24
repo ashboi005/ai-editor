@@ -10,6 +10,9 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from contextlib import nullcontext
+from functools import lru_cache
 from pathlib import Path
 
 from editor import llm
@@ -29,6 +32,12 @@ def exe() -> str | None:
         return found
     default = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
     return str(default) if default.exists() else None
+
+
+@lru_cache(maxsize=1)
+def _slots() -> threading.BoundedSemaphore:
+    """Sessions running at once, over all videos."""
+    return threading.BoundedSemaphore(max(1, int(cfg().get("agy_sessions", 3))))
 
 
 def extract_json(text: str, schema: dict) -> dict:
@@ -60,8 +69,9 @@ def extract_json(text: str, schema: dict) -> dict:
 
 
 def ask(prompt: str, instructions: str, context: str, schema: dict, workdir: Path, *,
-        model: str, timeout: int) -> tuple[dict, str]:
-    """instructions.md, context.md and schema.json are written to workdir, where the CLI runs."""
+        model: str, timeout: int, urgent: bool = False) -> tuple[dict, str]:
+    """urgent: someone is waiting for the answer, so don't queue behind videos being processed.
+    instructions.md, context.md and schema.json are written to workdir, where the CLI runs."""
     path = exe()
     if not path:
         raise llm.LLMUnavailable("Antigravity CLI (agy) is not installed")
@@ -76,8 +86,9 @@ def ask(prompt: str, instructions: str, context: str, schema: dict, workdir: Pat
     if model:
         args += ["--model", model]
     try:
-        r = subprocess.run(args, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout + 30, stdin=subprocess.DEVNULL)
+        with nullcontext() if urgent else _slots():
+            r = subprocess.run(args, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout + 30, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise llm.LLMUnavailable("Antigravity CLI timed out")
     if r.returncode != 0:

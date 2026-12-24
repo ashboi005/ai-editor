@@ -5,14 +5,35 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+from typing import Callable
 
 from editor.config import settings
 
 
 class FFmpegError(RuntimeError):
     pass
+
+
+_heavy = threading.RLock()
+
+
+@contextmanager
+def heavy(waiting: Callable[[], object] | None = None, go: Callable[[], object] | None = None):
+    """One at a time across all videos: a render alone takes most cores and ~3 GB of memory."""
+    if not _heavy.acquire(blocking=False):
+        if waiting:
+            waiting()
+        _heavy.acquire()
+        if go:
+            go()
+    try:
+        yield
+    finally:
+        _heavy.release()
 
 
 def run(args: list[str], cwd: Path | None = None) -> str:

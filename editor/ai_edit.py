@@ -399,7 +399,7 @@ def _ask(job: Job, request: str) -> tuple[dict, str]:
                 + (f"\nOnly if the request is about how something looks, open the preview frames it concerns:\n{listing}"
                    if listing else ""),
                 system, context, SCHEMA, work, model=c.get("agy_model", "gemini-helium-high"),
-                timeout=int(c.get("agy_timeout", 240)))
+                timeout=int(c.get("agy_timeout", 240)), urgent=True)
             data["ops"] = [review._normalize_op(o) for o in data.get("ops", [])]
             return data, used
         except llm.LLMUnavailable as e:

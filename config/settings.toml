@@ -44,6 +44,26 @@ false_start_max_words = 4
 # Audio fade at every cut (seconds) to avoid clicks.
 cut_fade = 0.02
 
+# "Pace" in the brief: overrides for max_gap and pad above.
+[clean.pace.relaxed]
+max_gap = 0.8
+pad = 0.18
+[clean.pace.snappy]
+max_gap = 0.24
+pad = 0.07
+
+[director]
+# Reads the brief and the whole recording first and decides what stays.
+use_agy = true
+agy_model = "gemini-helium-high"
+agy_timeout = 240
+
+[caption_ai]
+# Spelling and casing of captions. The director already caught misheard words, so a light model does.
+use_agy = true
+agy_model = "gemini-helium-low"
+agy_timeout = 120
+
 [captions]
 font_name = "Arial Black"
 font_file = "C:/Windows/Fonts/ariblk.ttf"
@@ -74,8 +94,6 @@ min_side = 480
 exa_type = "auto"
 exa_results = 6
 pexels_results = 6
-# Max overlays per second of video (0.25 = at most one every 4 s).
-max_per_second = 0.2
 
 [picker]
 # A vision model looks at the downloaded images and picks the right one per card.

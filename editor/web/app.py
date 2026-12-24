@@ -18,15 +18,16 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from editor import edits, export, llm, purge
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
+from editor import brief as briefs
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
 from editor.models import Role
-from editor.pipeline import latest_output, process, render_job, redo
+from editor.pipeline import finish, latest_output, process, render_job, redo
 from editor.worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -100,6 +101,30 @@ class TrackBody(BaseModel):
     mood: str | None = None
     energy: str | None = None
     title: str | None = None
+
+
+class LookBody(BaseModel):
+    style: str | None = None
+    color: str | None = None
+    size: str | None = None
+
+
+class PaceBody(BaseModel):
+    pace: str
+
+
+class BriefBody(BaseModel):
+    brief: briefs.Brief | None = None
+
+
+class PresetBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    brief: briefs.Brief
+
+
+class SuggestionBody(BaseModel):
+    id: str
+    accept: bool
 
 
 class IndexBody(BaseModel):
@@ -229,6 +254,50 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                     out.write(chunk)
         return {"tracks": len(music_mod.scan(progress=lambda m: None))}
 
+    # ---- brief: defaults, presets, suggestions ----------------------------------------
+    def prefs_state() -> dict:
+        p = briefs.prefs()
+        return {"brief": p.brief.model_dump(), "built_in": list(briefs.BUILT_IN),
+                "presets": {k: b.model_dump() for k, b in {**briefs.BUILT_IN, **p.presets}.items()},
+                "suggestions": [{"id": s["id"], "text": s["text"]} for s in briefs.suggestions()],
+                "tracks": [{"file": t.file, "title": t.title or Path(t.file).stem} for t in music_mod.load_manifest()]}
+
+    @app.get("/api/prefs")
+    def get_prefs():
+        return prefs_state()
+
+    @app.post("/api/prefs/default")
+    def post_default(body: PresetBody):
+        p = briefs.prefs()
+        p.brief = body.brief.model_copy(update={"prompt": ""})
+        briefs.save_prefs(p)
+        return prefs_state()
+
+    @app.post("/api/prefs/preset")
+    def post_preset(body: PresetBody):
+        if body.name in briefs.BUILT_IN:
+            raise HTTPException(400, "That name is taken by a built-in preset.")
+        p = briefs.prefs()
+        p.presets[body.name.strip()] = body.brief
+        briefs.save_prefs(p)
+        return prefs_state()
+
+    @app.delete("/api/prefs/preset")
+    def delete_preset(name: str):
+        p = briefs.prefs()
+        if p.presets.pop(name, None) is None:
+            raise HTTPException(404, "No such preset")
+        briefs.save_prefs(p)
+        return prefs_state()
+
+    @app.post("/api/prefs/suggestion")
+    def post_suggestion(body: SuggestionBody):
+        try:
+            briefs.answer(body.id, body.accept)
+        except KeyError:
+            raise HTTPException(404, "That suggestion is gone")
+        return prefs_state()
+
     @app.get("/api/jobs")
     def list_jobs():
         out = []
@@ -248,6 +317,10 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         items = m.get("items", [])
         if not files:
             raise HTTPException(400, "No files")
+        try:
+            brief = briefs.Brief.model_validate(m.get("brief") or {})
+        except ValueError as e:
+            raise HTTPException(400, f"Something in the brief isn't valid: {e}")
         job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
         up = job.dir / "uploads"
         up.mkdir(exist_ok=True)
@@ -270,7 +343,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             fixture = Path(m["fixture"])
 
         def task():
-            process(job, saved, fixture=fixture, use_llm=use_llm, roles=roles, notes=notes)
+            process(job, saved, fixture=fixture, use_llm=use_llm, roles=roles, notes=notes, brief=brief)
             if settings().web.delete_uploads_after_ingest:
                 shutil.rmtree(up, ignore_errors=True)
 
@@ -316,6 +389,24 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         except edits.EditError as e:
             raise HTTPException(400, str(e))
         queue_render(job)
+        return state(job)
+
+    @app.post("/api/jobs/{job_id}/look")
+    def post_look(job_id: str, body: LookBody):
+        return edit(get_job(job_id), edits.set_look, style=body.style, color=body.color, size=body.size)
+
+    @app.post("/api/jobs/{job_id}/pace")
+    def post_pace(job_id: str, body: PaceBody):
+        return edit(get_job(job_id), edits.set_pace, body.pace)
+
+    @app.post("/api/jobs/{job_id}/finish")
+    def post_finish(job_id: str):
+        job = get_job(job_id)
+        if job.status().get("awaiting") != "cut":
+            raise HTTPException(409, "This video isn't waiting for you to check the cut.")
+        if job.status().get("state") in ("queued", "processing"):
+            raise HTTPException(409, "Job is busy")
+        worker.submit(job, "finish", lambda: finish(job), queued_message="Adding images, zooms and music")
         return state(job)
 
     @app.post("/api/jobs/{job_id}/segments")
@@ -460,14 +551,14 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         return {"freed_mb": round(freed / 1e6, 1)}
 
     @app.post("/api/jobs/{job_id}/redo")
-    def post_redo(job_id: str):
+    def post_redo(job_id: str, body: BriefBody | None = None):
         job = get_job(job_id)
         if not job.has("transcript.json") or not (job.dir / "media").exists():
             raise HTTPException(400, "This job's media is gone, so it can't be redone. Upload it again.")
         if job.status().get("state") in ("queued", "processing", "rendering"):
             raise HTTPException(409, "Job is busy")
         use_llm = bool(llm.available())
-        worker.submit(job, "redo", lambda: redo(job, use_llm=use_llm), queued_message="Redo queued")
+        worker.submit(job, "redo", lambda: redo(job, use_llm=use_llm, brief=body.brief if body else None), queued_message="Redo queued")
         return state(job)
 
     @app.post("/api/jobs/{job_id}/export")

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from rapidfuzz import fuzz
 
-from editor.config import read_list, settings
+from editor.config import Section, read_list, settings
 from editor.models import Clip, Range, Word
 
 SENTENCE_END = re.compile(r"[.?!।]$")
@@ -356,11 +356,13 @@ def clean(words: list[Word]) -> list[Word]:
     return words
 
 
-def kept_ranges(words: list[Word], clips: list[Clip], loud: dict | None = None) -> list[Range]:
+def kept_ranges(words: list[Word], clips: list[Clip], loud: dict | None = None,
+                pace: str = "normal") -> list[Range]:
     """Turn kept words into source ranges, tightening long pauses and removing cut words.
     With `loud` (loudness per clip) cuts next to removed words land on the quietest instant, and
     silences the word timings don't show are tightened too."""
     c = settings().clean
+    c = Section({**c, **c.get("pace", {}).get(pace, {})})   # how much of the pauses stays
     loud = loud or {}
     durations = {cl.id: cl.duration for cl in clips}
     ranges: list[Range] = []

@@ -58,6 +58,7 @@ $("#go").addEventListener("click", () => {
   fd.append("meta", JSON.stringify({
     name: $("#name").value.trim(),
     use_llm: $("#usellm").checked,
+    brief: brief ? brief.value() : null,
     items: picked.map(p => ({ role: p.role === "auto" ? null : p.role, note: p.note.trim() })),
   }));
   const xhr = new XMLHttpRequest();
@@ -83,6 +84,49 @@ $("#go").addEventListener("click", () => {
   xhr.send(fd);
 });
 
+// ---------------------------------------------------------------- brief & presets
+let prefs = null, brief = null;
+function showPrefs(p) {
+  prefs = p;
+  const on = $("#preset").value;
+  $("#preset").innerHTML = `<option value="">My default</option>` + Object.keys(p.presets).map(n => `<option>${esc(n)}</option>`).join("");
+  $("#preset").value = on in p.presets ? on : "";
+  $("#pdel").hidden = !$("#preset").value || p.built_in.includes($("#preset").value);
+  $("#suggest").innerHTML = p.suggestions.map(s => `<div class="tip" data-sid="${esc(s.id)}"><span class="grow">💡 ${esc(s.text)}</span>
+    <button data-yes>Yes</button><button data-no>No</button></div>`).join("");
+}
+$("#preset").addEventListener("change", () => {
+  const n = $("#preset").value;
+  brief.set({ ...(n ? prefs.presets[n] : prefs.brief), prompt: (n && prefs.presets[n].prompt) || brief.value().prompt });
+  $("#pdel").hidden = !n || prefs.built_in.includes(n);
+});
+const prefsCall = async (path, o) => { try { showPrefs(await api(path, o)); return true; } catch (e) { alert(e.message); return false; } };
+$("#psave").addEventListener("click", async () => {
+  const name = (prompt("Name for this preset:", prefs.built_in.includes($("#preset").value) ? "" : $("#preset").value) || "").trim();
+  if (name && await prefsCall("/api/prefs/preset", { json: { name, brief: brief.value() } })) { $("#preset").value = name; $("#pdel").hidden = false; }
+});
+$("#pdel").addEventListener("click", () => {
+  const n = $("#preset").value;
+  if (confirm(`Delete the preset "${n}"?`)) prefsCall("/api/prefs/preset?name=" + encodeURIComponent(n), { method: "DELETE" });
+});
+$("#pdefault").addEventListener("click", async () => {
+  if (await prefsCall("/api/prefs/default", { json: { name: "default", brief: brief.value() } })) {
+    $("#preset").value = ""; $("#pdel").hidden = true;
+    $("#pdefault").textContent = "Saved ✓"; setTimeout(() => $("#pdefault").textContent = "Make default", 1500);
+  }
+});
+$("#suggest").addEventListener("click", async e => {
+  const id = e.target.closest("[data-sid]")?.dataset.sid;
+  const yes = e.target.matches("[data-yes]");
+  if (!id || !(yes || e.target.matches("[data-no]"))) return;
+  if (await prefsCall("/api/prefs/suggestion", { json: { id, accept: yes } }) && yes && !$("#preset").value)
+    brief.set({ ...prefs.brief, prompt: brief.value().prompt });
+});
+(async () => {
+  try { showPrefs(await api("/api/prefs")); brief = briefForm($("#brief"), prefs, prefs.brief); }
+  catch (e) { $("#brief").innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
+})();
+
 async function loadJobs() {
   let jobs = [];
   try { jobs = await api("/api/jobs"); } catch (e) { $("#jobs").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
@@ -93,7 +137,7 @@ async function loadJobs() {
       <span><div class="jname">${esc(j.id)}</div><div class="jsub">${esc(sub)}</div></span>
       <span class="muted">${j.final ? "final ✓" : ""}</span>
       <span class="muted">${j.mb} MB</span>
-      <span class="pill ${esc(st)}">${esc(st)}</span></a>`;
+      <span class="pill ${esc(st)}">${j.status.awaiting && st === "ready" ? "check the cut" : esc(st)}</span></a>`;
   }).join("") : `<div class="empty">No videos yet. Drop your first take above.</div>`;
   if (jobs.some(j => BUSY.has(j.status.state))) setTimeout(loadJobs, 3000);
 }

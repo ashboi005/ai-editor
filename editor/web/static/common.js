@@ -43,3 +43,69 @@ async function showDisk() {
     return info;
   } catch { return null; }
 }
+
+// ---------------------------------------------------------------- the brief (what you want from an edit)
+const CAPTION_LOOKS = [["highlight", "Highlight", "Spoken word lights up"], ["pop", "Pop-in", "Words pop in as you say them"],
+                       ["single", "One word", "One big word at a time"], ["plain", "Plain", "Words just appear"]];
+const LENGTHS = [["keep", "Keep everything (only cut retakes)"], ["tighten", "Tighten (cut rambling and repeats)"],
+                 ["30", "About 30 seconds"], ["60", "About 1 minute"], ["90", "About 1½ minutes"], ["170", "Under 3 minutes"], ["custom", "Other length…"]];
+const opts = (list, on) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === on ? "selected" : ""}>${esc(l)}</option>`).join("");
+
+function lookPicker(look) {
+  return `<div class="looks" role="radiogroup" aria-label="Caption style">${CAPTION_LOOKS.map(([v, l, d]) => `
+      <button type="button" class="look lk-${v} ${v === look.style ? "on" : ""}" data-look="${v}" role="radio" aria-checked="${v === look.style}" title="${d}">
+        <span class="demo" style="--c:${esc(look.color)}">${v === "single" ? "<b>HAI</b>" : "<i>YEH</i> <b>NAYA</b> <i>HAI</i>"}</span><small>${l}</small></button>`).join("")}
+    </div>
+    <div class="row wrap">
+      <label class="chk">Colour <input type="color" data-f="color" value="${esc(look.color)}" title="The spoken word, or all the text for One word and Plain"></label>
+      <label class="chk">Size <select data-f="size">${opts([["s", "Small"], ["m", "Normal"], ["l", "Large"]], look.size)}</select></label>
+    </div>`;
+}
+// White is the sensible start where all the text gets the colour, yellow where only one word does.
+function lookColor(style, color) {
+  return ["#FFE100", "#FFFFFF"].includes(color.toUpperCase()) ? (["plain", "single"].includes(style) ? "#FFFFFF" : "#FFE100") : color;
+}
+
+// A form for a brief. value() reads it back.
+function briefForm(box, prefs, start) {
+  let look;
+  function draw(b) {
+    look = { ...b.look };
+    const len = b.length !== "target" ? b.length : LENGTHS.some(([v]) => v === String(b.target_s)) ? String(b.target_s) : "custom";
+    box.innerHTML = `
+      <textarea data-f="prompt" rows="3" maxlength="2000" placeholder='Tell the AI what you want (optional), e.g. "focus on the Unity part, skip the Blender rant, make it punchy"'>${esc(b.prompt)}</textarea>
+      <div class="bgrid">
+        <label>Length <select data-f="length">${opts(LENGTHS, len)}</select>
+          <span class="chk" data-custom ${len === "custom" ? "" : "hidden"}><input type="number" data-f="target_s" min="10" max="1800" value="${b.target_s}"> seconds</span></label>
+        <label>Pace <select data-f="pace">${opts([["relaxed", "Relaxed (natural pauses)"], ["normal", "Normal"], ["snappy", "Snappy (almost no pauses)"]], b.pace)}</select></label>
+        <label>Zooms <select data-f="zooms">${opts([["none", "None"], ["some", "Some"], ["lots", "Lots"]], b.zooms)}</select></label>
+        <label>Pop-up images <select data-f="images">${opts([["none", "None"], ["some", "Some"], ["lots", "Lots"]], b.images)}</select></label>
+        <label>Music <select data-f="music">${opts([["auto", "AI picks a song"], ["off", "No music"], ...prefs.tracks.map(t => [t.file, t.title])], b.music)}</select></label>
+        <label>Music level <select data-f="music_db">${opts([["-22", "Subtle"], ["-16", "Normal"], ["-10", "Loud"],
+          ...(["-22", "-16", "-10"].includes(String(b.music_db)) ? [] : [[String(b.music_db), b.music_db + " dB (yours)"]])], String(b.music_db))}</select></label>
+      </div>
+      <div class="blabel">Captions</div><div data-looks>${lookPicker(look)}</div>
+      <label class="check"><input type="checkbox" data-f="check_cut" ${b.check_cut ? "checked" : ""}> Let me check the cut before images, zooms and music are added</label>`;
+  }
+  const f = name => box.querySelector(`[data-f="${name}"]`);
+  box.addEventListener("click", e => {
+    const k = e.target.closest("[data-look]"); if (!k) return;
+    look = { style: k.dataset.look, color: lookColor(k.dataset.look, f("color").value), size: f("size").value };
+    box.querySelector("[data-looks]").innerHTML = lookPicker(look);
+  });
+  box.addEventListener("change", e => {
+    if (e.target.dataset.f === "length") box.querySelector("[data-custom]").hidden = e.target.value !== "custom";
+    if (e.target.dataset.f === "color") { look.color = e.target.value; box.querySelectorAll(".demo").forEach(d => d.style.setProperty("--c", look.color)); }
+  });
+  draw(start);
+  return {
+    set: draw,
+    value() {
+      const len = f("length").value, target = len === "custom" ? +f("target_s").value || 60 : +len || 60;
+      return { length: ["keep", "tighten"].includes(len) ? len : "target", target_s: Math.max(10, Math.min(1800, Math.round(target))),
+               pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, music: f("music").value, music_db: +f("music_db").value,
+               prompt: f("prompt").value.trim(), check_cut: f("check_cut").checked,
+               look: { style: look.style, color: f("color").value.toUpperCase(), size: f("size").value } };
+    },
+  };
+}

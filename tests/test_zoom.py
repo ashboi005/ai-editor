@@ -25,13 +25,32 @@ def box_sizes(move, n, tmp_path):
     return [len(x) for x in xs]
 
 
-@pytest.mark.parametrize("style,first", [("impact", 0), ("slow_in", 0), ("slow_out", 0), ("slow_in", 20), ("cut", 0)])
+@pytest.mark.parametrize("style,first", [("impact", 0), ("slow_in", 0), ("slow_out", 0), ("slow_in", 20), ("cut", 0), ("smooth", 0), ("smooth", 10)])
 def test_rendered_zoom_follows_the_curve(style, first, tmp_path):
     move = zoom.Zoom(z=1.4, style=style, fx=0.4, fy=0.3, frames=60, first=first)
     n = 60 - first
     got = box_sizes(move, n, tmp_path)
     want = [60 * move.level(i + first, FPS) for i in range(n)]
     assert max(abs(a - b) for a, b in zip(got, want)) <= 2.5
+
+
+def test_smooth_zoom_glides_and_hands_over(tmp_path):
+    z = zoom.Zoom(z=1.3, style="smooth", fx=.5, fy=.5, frames=90)
+    lv = [z.level(i, 30) for i in range(90)]
+    assert lv[0] < 1.01 and lv[-1] < 1.001 and max(lv) == lv[40] == 1.3
+    assert max(abs(a - b) for a, b in zip(lv, lv[1:])) < .035        # never a jump
+    first = zoom.Zoom(z=1.2, style="smooth", fx=.5, fy=.5, frames=45, stay=True)
+    then = zoom.Zoom(z=1.4, style="smooth", fx=.5, fy=.5, frames=45, begin=1.2)
+    assert abs(first.level(44, 30) - then.level(0, 30)) < .01
+    assert abs(box_sizes(then, 45, tmp_path)[0] - 72) <= 2.5
+
+
+def test_neighbouring_smooth_zooms_form_a_chain():
+    from editor.timeline import Piece
+    s = [Segment(id=f"s{i}", from_word=i, to_word=i, zoom=1.1 + i / 10) for i in range(4)]
+    s[3].zoom_style = "impact"
+    p = [Piece("c1", 0, 1, t, t + 1, seg) for t, seg in enumerate([s[0], s[1], None, s[2], s[3]])]
+    assert [[x.id for x in zoom._chain(q, p)] for q in s] == [["s0", "s1"], ["s0", "s1"], ["s2"], ["s3"]]
 
 
 def test_zoom_curves():
@@ -106,7 +125,7 @@ def test_ai_zoom_ops(job):
         {"op": "zoom", "ids": [19, 20], "text": "9", "target": "that thing"},
         {"op": "remove_zoom", "ids": [2, 3]}], ids, {"c1"})
     assert [(o["op"], o.get("text"), o.get("target")) for o in good] == [
-        ("zoom", "1.30 impact", ""), ("zoom", "1.20 slow_in", "top right"), ("zoom", "2.50 cut", ""),
+        ("zoom", "1.30 impact", ""), ("zoom", "1.20 slow_in", "top right"), ("zoom", "2.50 smooth", ""),
         ("remove_zoom", None, None)] and not notes
     assert ai_edit.apply_ops(job, good, "AI") == []
     assert segs(job) == [(5, 12, "cutaway", 1.0), (15, 18, "face", 1.2), (19, 20, "face", 2.5)]

@@ -13,3 +13,4 @@ music/*
 !music/README.md
 start-editor.vbs
 editor-server.log
+config/prefs.json

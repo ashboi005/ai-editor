@@ -3,13 +3,14 @@
 The point (fx, fy, fractions of the picture) keeps its place on screen while everything around
 it grows, so the window never leaves the picture and a face stays where it was.
 
-Styles: cut = instant, held; impact = fast punch-in with a tiny overshoot, eases back at the end;
-slow_in / slow_out = steady push over the whole stretch.
+Styles: smooth = glides in over about half a second, holds, glides back out; impact = fast punch-in
+with a tiny overshoot, eases back at the end; slow_in / slow_out = steady push over the whole
+stretch; cut = instant, held. Smooth zooms right after each other glide from one to the next.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 
 from editor.models import ZOOM_STYLES, Clip, Role, Segment
@@ -17,6 +18,7 @@ from editor.models import ZOOM_STYLES, Clip, Role, Segment
 MAX_ZOOM = 2.5
 SPLIT_TOP = 0.55     # share of the frame the screen gets in "split"
 PUNCH_S, BACK_S = 0.24, 0.22
+GLIDE_IN_S, GLIDE_OUT_S = 0.5, 0.45
 OVERSHOOT = 1.3
 
 
@@ -28,10 +30,22 @@ class Zoom:
     fy: float
     frames: int      # length of the whole move
     first: int = 0   # frame of the move at which this piece starts (the move continues over cuts)
+    begin: float = 1.0   # smooth: zoom factor it starts from (the zoom right before it)
+    stay: bool = False   # smooth: don't glide out, another zoom follows directly
+
+    def _glide(self, fps: int) -> tuple[float, float]:
+        """Frames spent gliding in and out; short zooms keep some time at the top."""
+        return max(1.0, min(GLIDE_IN_S * fps, 0.45 * self.frames)), max(1.0, min(GLIDE_OUT_S * fps, 0.4 * self.frames))
 
     def level(self, n: int, fps: int) -> float:
         """Zoom factor at frame n of the move."""
         n = max(0, min(self.frames - 1, n))
+        if self.style == "smooth":
+            i, o = self._glide(fps)
+            a = min(1.0, (n + 1) / i)
+            up = self.begin + (self.z - self.begin) * a * a * (3 - 2 * a)
+            b = 0.0 if self.stay else max(0.0, (n - (self.frames - 1 - o)) / o)
+            return up + (1 - up) * b * b * (3 - 2 * b)
         if self.style == "impact":
             e = min(1.0, (n + 1) / (PUNCH_S * fps)) - 1
             k = 1 + (OVERSHOOT + 1) * e ** 3 + OVERSHOOT * e ** 2
@@ -48,6 +62,14 @@ class Zoom:
     def _expr(self, fps: int) -> str:
         """level() as an ffmpeg expression of the piece's output frame number."""
         n, last = f"min(on-1+{self.first},{self.frames - 1})", self.frames - 1   # `on` counts from 1
+        if self.style == "smooth":
+            i, o = self._glide(fps)
+            a = f"min(1,({n}+1)/{i:.4f})"
+            up = f"({self.begin:.4f}+{self.z - self.begin:.4f}*{a}*{a}*(3-2*{a}))"
+            if self.stay:
+                return up
+            b = f"max(0,({n}-{last - o:.4f})/{o:.4f})"
+            return f"({up}+(1-{up})*{b}*{b}*(3-2*{b}))"
         if self.style == "impact":
             e = f"(min(1,({n}+1)/{PUNCH_S * fps:.4f})-1)"
             k = f"(1+{OVERSHOOT + 1:.4f}*pow({e},3)+{OVERSHOOT:.4f}*pow({e},2))"
@@ -143,6 +165,28 @@ def for_segment(job, seg: Segment | None, pieces, clips: dict[str, Clip], W: int
     mine = [p for p in pieces if p.seg is not None and p.seg.id == seg.id]
     if not mine:
         return None
-    fx, fy = focus(job, seg, pieces, clips, W, H)
-    return Zoom(z=min(MAX_ZOOM, seg.zoom), style=seg.zoom_style if seg.zoom_style in ZOOM_STYLES else "cut",
-                fx=fx, fy=fy, frames=max(1, round((mine[-1].out_end - mine[0].seg_out_start) * fps)))
+    style = seg.zoom_style if seg.zoom_style in ZOOM_STYLES else "smooth"
+    chain = _chain(seg, pieces) if style == "smooth" else [seg]
+    at = chain.index(seg)
+    # One shared target for the whole chain, or the picture would jump where one zoom hands over.
+    same = [replace(p, seg=seg) if p.seg in chain else p for p in pieces] if len(chain) > 1 else pieces
+    fx, fy = focus(job, seg, same, clips, W, H)
+    return Zoom(z=min(MAX_ZOOM, seg.zoom), style=style, fx=fx, fy=fy,
+                frames=max(1, round((mine[-1].out_end - mine[0].seg_out_start) * fps)),
+                begin=min(MAX_ZOOM, chain[at - 1].zoom) if at else 1.0, stay=at < len(chain) - 1)
+
+
+def _chain(seg: Segment, pieces) -> list[Segment]:
+    """seg and the smooth zooms on the speaker that touch it without a gap, in order."""
+    def joins(s: Segment | None) -> bool:
+        return (s is not None and s.zoom > 1.001 and s.zoom_style == "smooth" and s.layout == "face"
+                and s.zoom_at == seg.zoom_at)
+    if not joins(seg):
+        return [seg]
+    runs: list[list[Segment]] = [[]]
+    for p in pieces:
+        if not joins(p.seg):
+            runs.append([])
+        elif not runs[-1] or runs[-1][-1].id != p.seg.id:
+            runs[-1].append(p.seg)
+    return next((r for r in runs if any(s.id == seg.id for s in r)), [seg])

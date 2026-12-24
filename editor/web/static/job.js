@@ -10,9 +10,9 @@ let kept = [];              // kept words sorted by output time (for the playhea
 let busy = false;           // a request is in flight
 
 const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], ["clean", "Removing fillers & retakes"],
-                ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
+                ["direct", "AI chooses what stays"], ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
                 ["assets", "Finding images"], ["render", "Rendering preview"], ["review", "AI review"]];
-const ZOOM_NAMES = { cut: "instant", impact: "impact", slow_in: "slow in", slow_out: "slow out" };
+const ZOOM_NAMES = { smooth: "smooth", cut: "instant", impact: "impact", slow_in: "slow in", slow_out: "slow out" };
 const LAYOUT_NAMES = { cutaway: "full-screen media", split: "split", bubble: "face bubble", face: "zoom" };
 
 document.title = `Edit · ${JOB}`;
@@ -95,6 +95,8 @@ function render() {
   ["#hook", "#hooksave", "#prompt", "#send", "#cleanup", "#srt"].forEach(id => $(id).disabled = !ready);
   $("#srt").disabled = !ready;
 
+  renderLook();
+  renderCheck();
   renderClips();
   renderSegments();
   renderOverlays();
@@ -107,6 +109,24 @@ function render() {
   if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
   renderTranscript();
   showDisk();
+}
+
+let lookShown = "";
+function renderLook() {
+  const key = JSON.stringify([S.plan?.look, S.plan?.hook_options]);
+  if (!S.plan || key === lookShown) return;   // don't rebuild under the user's cursor
+  lookShown = key;
+  $("#look").innerHTML = lookPicker(S.plan.look);
+  $("#pace").value = S.plan.pace;
+  $("#hooks").innerHTML = (S.plan.hook_options || []).map(h => `<button data-hook="${esc(h)}">${esc(h)}</button>`).join("");
+}
+
+function renderCheck() {
+  const on = S.status.awaiting === "cut" && !!S.plan;
+  $("#checkcut").hidden = !on;
+  $("#bfinish").disabled = BUSY.has(S.status.state);
+  const d = S.stats?.director;
+  if (on) $("#cutinfo").textContent = d ? `${fmtTime(d.seconds_before)} → ${fmtTime(S.plan.duration)}. ${d.summary}` : `${fmtTime(S.plan.duration)} long.`;
 }
 
 function renderClips() {
@@ -292,7 +312,7 @@ function renderTranscript() {
     if (segOf[w.id]) cls.push("seg", "l-" + segOf[w.id].layout);
     if (ovOf[w.id]) cls.push("ovw");
     if (ovOf[w.id] && ovOf[w.id].at_word === w.id) html += `<span class="ovtag" title="image card ${esc(ovOf[w.id].id)}">${esc(ovOf[w.id].id)}</span>`;
-    const title = w.cut ? `cut: ${w.reason || "manual"}` + (w.display ? ` · caption: ${w.display}` : "")
+    const title = w.cut ? (w.why ? `AI cut this: ${w.why}` : `cut: ${w.reason || "manual"}`) + (w.display ? ` · caption: ${w.display}` : "")
                         : (w.display && w.display !== w.text ? `heard: ${w.text}` : `${fmtTime(w.t)}`);
     if (w.display === "") cls.push("nocap");
     const label = w.display === "" ? w.text : (w.display ?? w.text);
@@ -565,9 +585,18 @@ document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltx
 document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
 
 $("#breview").onclick = () => mutate("/review");
-$("#bredo").onclick = () => {
-  if (confirm("Make the whole edit again from your original clips?\n\nYour manual changes are replaced. Undo brings this version back.")) mutate("/redo");
+let redoBrief = null;
+$("#bredo").onclick = async () => {
+  try { redoBrief = briefForm($("#redobrief"), await api("/api/prefs"), S.brief); $("#redobox").showModal(); }
+  catch (e) { showBanner(e.message, true); }
 };
+$("#redono").onclick = () => $("#redobox").close();
+$("#redoyes").onclick = () => { $("#redobox").close(); mutate("/redo", { brief: redoBrief.value() }); };
+$("#bfinish").onclick = () => mutate("/finish");
+$("#hooks").onclick = e => { const h = e.target.dataset.hook; if (h) mutate("/hook", { text: h }); };
+$("#pace").onchange = e => mutate("/pace", { pace: e.target.value });
+$("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); });
+$("#look").addEventListener("change", e => { const f = e.target.dataset.f; if (f) mutate("/look", { [f]: f === "color" ? e.target.value.toUpperCase() : e.target.value }); });
 $("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");

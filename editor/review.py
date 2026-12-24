@@ -23,6 +23,7 @@ from pathlib import Path
 from rapidfuzz import fuzz
 
 from editor import agy, ai_edit, ff, history, llm
+from editor import brief as briefs
 from editor.clean import norm
 from editor.config import secret, settings
 from editor.edits import EditError, _load
@@ -60,6 +61,8 @@ SYSTEM = """You are a senior short-form video editor reviewing an automatic edit
 
 You get: the clip list, the full word-level transcript (every word with its id, output time, what was HEARD, what the CAPTION shows, and whether/why it was CUT), the layouts, the image cards (what was searched and what image is shown), music, the hook, and still frames of the rendered preview with their times.
 
+The creator's brief is at the top; judge the edit against it. Words with state CUT:director were left out on purpose to follow the brief: never restore them for being good content, only when a remaining sentence is broken without them.
+
 Look for, in priority order:
 1. Lost content: real sentences cut by mistake (a retake rule removing the only good take, a cut mid-thought) -> restore.
 2. Leftovers: retakes, false starts, "sorry"/"cut" cues, stutters or repeated lines still in the edit -> cut (cut the worse/earlier take, keep the final complete one).
@@ -73,7 +76,7 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - caption: ids = [one word id], text = corrected caption for that word ("" hides it: use for stray fragments of a word the transcriber split, after putting the full word on one id).
 - hook: text = new hook (3-7 words, same language style).
 - layout: ids = [first, last word id], text = cutaway|split|bubble|face, target = media clip id ("" for face).
-- remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 impact" (impact | slow_in | slow_out | cut).  remove_zoom: ids = [first, last].
+- remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 smooth" (smooth | impact | slow_in | slow_out).  remove_zoom: ids = [first, last].
 - add_image (searches the web for a new image; use it when a product, game, person, app or company is named with nothing on screen, at most 3 per review, never on words that already have a card): ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
 - move_image: target = card id, ids = [first, last word id] to show it on instead. When you cut a take that carries an image card, move the card to the same words in the take you keep; never remove a good image just because its line was cut.
 - swap_image / remove_image: target = card id.  search_image: target = card id, text = better search query.
@@ -119,7 +122,7 @@ def build_context(job: Job) -> tuple[str, list[tuple[float, str]]]:
         span = word_span(placed, length, s.from_word, s.to_word)
         when = f"{span[0]:.1f}-{span[1]:.1f}s" if span else "(words cut)"
         seg_lines.append(f"{s.id}: words {s.from_word}-{s.to_word} ({when}) {s.layout}"
-                         + (f" media={s.media}" if s.media else "") + (f" zoom={s.zoom:g}" if s.zoom > 1 else ""))
+                         + (f" media={s.media}" if s.media else "") + (f" zoom={s.zoom:g} {s.zoom_style}" if s.zoom > 1 else ""))
         if span:
             shots.append(((span[0] + span[1]) / 2, f"layout {s.id}"))
     ov_lines = []
@@ -134,7 +137,7 @@ def build_context(job: Job) -> tuple[str, list[tuple[float, str]]]:
             shots.append(((win[0] + win[1]) / 2, f"image card {o.id}"))
     m = plan.music
     text = (
-        f"Video length: {length:.1f}s\n\nClips:\n{clip_lines}\n\n"
+        f"{briefs.wishes(briefs.load(job))}\n\nVideo length: {length:.1f}s\n\nClips:\n{clip_lines}\n\n"
         f"Hook: {plan.hook_text or '(none)'}\n"
         f"Music: {(m.track + ' mood=' + m.mood + f' {m.volume_db:g} dB') if m and m.enabled and m.track else 'none'}\n\n"
         f"Layouts:\n{chr(10).join(seg_lines) or '(none - speaker only)'}\n\n"
@@ -292,6 +295,12 @@ def _validated(job: Job, issues: list[dict]) -> list[dict]:
         on_cut = {o.id for o in plan.overlays if set(range(o.at_word, o.until_word + 1)) <= gone}
         if any(o["op"] == "cut" for o in ops):
             ops = [o for o in ops if not (o["op"] == "remove_image" and o["target"] in on_cut)]
+        # The director's cut is deliberate: a review may mend a sentence, not undo the shortening.
+        by_id = {w.id: w for w in words}
+        back = [i for o in ops if o["op"] == "restore" for i in o["ids"] if by_id[i].reason == "director"]
+        if len(back) > MEND_WORDS:
+            ops = [o for o in ops if o["op"] != "restore"]
+            notes.append("Left out on purpose to follow your brief.")
         out.append({"severity": it.get("severity", "low"), "kind": it.get("kind") or "other", "t": float(it.get("t") or 0),
                     "problem": str(it.get("problem", ""))[:300], "ops": ops,
                     "notes": notes, "applied": False})
@@ -340,6 +349,8 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
         allowed = set(c.get("auto_ops", DEFAULT_AUTO))
         cuts_ok = _safe_retake_cuts(job, issues) if c.get("auto_cut_retakes", True) else set()
         crowded = _crowding_images(plan, issues)
+        if briefs.load(job).images == "none":
+            crowded |= {i for i, it in enumerate(issues) if any(o["op"] == "add_image" for o in it["ops"])}
         result["auto"] = apply_issues(
             job, result, [i for i, it in enumerate(issues) if it["ops"] and i not in crowded and all(
                 o["op"] in allowed or (o["op"] == "cut" and i in cuts_ok) for o in it["ops"])],
@@ -350,6 +361,7 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
 
 MAX_CUT_WORDS, MAX_CUT_SHARE = 40, 0.2
 MAX_NEW_IMAGES = 3
+MEND_WORDS = 8
 
 
 def _crowding_images(plan: EditPlan, issues: list[dict]) -> set[int]:

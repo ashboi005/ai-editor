@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from editor import llm
+from editor import agy, llm
 from editor.clean import norm
 from editor.config import read_list, settings
 from editor.models import Word
@@ -47,7 +48,8 @@ Return JSON with:
   * Hindi words are already in Roman letters. Only fix ones spelled unlike how Indian creators type them: "yeh", "kaafi", "hai", "nahi", "bahut", "accha".
   * Fix casing/spelling of brands, products, games and tech terms (use the glossary). Example: "rtx" -> "RTX", "ps five" -> "PS" "5".
   * Roman letters only, never Devanagari. Keep punctuation minimal. Never translate Hindi to English.
-  * Never change WHAT was said, only how it is written: numbers stay the same number ("six" -> "6", never "5"), names stay the same name. The glossary is for spelling, not for guessing.
+  * Fix misheard words. The transcriber writes unfamiliar names and Hinglish as similar-sounding nonsense. Read the whole transcript first to learn the topic, then look for words that make no sense there and write what was really said: "Kojima" heard as "Ojima" in a talk about games, "hell bade" heard as "alvarde" after "tutorial". Only when the sound is close and the context leaves no doubt; otherwise leave it.
+  * Never change WHAT was said, only how it is written: no better grammar, no synonyms, numbers stay the same number ("six" -> "6", never "5").
   * One output text per input word id, describing THAT id only. Never shift text to neighbouring ids.
     If one id holds several merged words ("Aajhumbate"), put all of them in that one id: "aaj hum baat".
     If a term spans ids ("ps", "five"), give each id its own part ("PS", "5").
@@ -70,13 +72,44 @@ def _flag(w: Word) -> str:
     return "KEEP"
 
 
-def polish(words: list[Word]) -> tuple[list[list[int]], str]:
-    """Apply LLM suggestions in place. Returns (keep_together groups, provider used)."""
-    glossary = read_list(settings().paths.glossary)
+def _ask(user: str, workdir: Path | None) -> tuple[dict, str]:
+    c = settings().get("caption_ai") or {}
+    if workdir is not None and c.get("use_agy", True) and agy.exe():
+        try:
+            return agy.ask("Read instructions.md, then context.md, both in the current folder. "
+                           "Answer with the JSON object described in instructions.md.", SYSTEM, user, SCHEMA, workdir,
+                           model=c.get("agy_model", "gemini-helium-low"), timeout=int(c.get("agy_timeout", 120)))
+        except llm.LLMUnavailable as e:
+            log.warning("Antigravity caption pass failed, using the API models: %s", e)
+    return llm.complete_json(SYSTEM, user, SCHEMA, "transcript_polish")
+
+
+def known_names(words: list[Word], names: dict[str, str]) -> None:
+    """Names the user confirmed once are always written right ({misheard: right})."""
+    for w in words:
+        if norm(w.text) in names:
+            w.display = names[norm(w.text)]
+
+
+def polish(words: list[Word], workdir: Path | None = None, topic: str = "",
+           misheard: dict[int, str] | None = None, names: dict[str, str] | None = None) -> tuple[list[list[int]], str]:
+    """Apply LLM suggestions in place. Returns (keep_together groups, provider used).
+    topic and misheard ({word id: what was really said}) come from the director."""
+    glossary = read_list(settings().paths.glossary) + sorted(set((names or {}).values()))
+    fixes = aligned_displays(words, [{"id": i, "text": t} for i, t in (misheard or {}).items()])
     lines = "\n".join(f"{w.id}\t{w.text}\t{_flag(w)}" for w in words)
-    user = f"Glossary: {', '.join(glossary)}\n\nTranscript:\n{lines}"
-    data, provider = llm.complete_json(SYSTEM, user, SCHEMA, "transcript_polish")
-    apply(words, data)
+    raw = {w.id: w.text for w in words}
+    already = "\n".join(f"{i}\t{raw[i]} -> {t}" for i, t in fixes.items())
+    user = (f"Glossary: {', '.join(glossary)}\n\n" + (f"Topic: {topic}\n\n" if topic else "")
+            + (f"Misheard words already corrected (don't repeat these ids; use them as context):\n{already}\n\n" if fixes else "")
+            + f"Transcript:\n{lines}")
+    try:
+        data, provider = _ask(user, workdir)
+        apply(words, data)
+    finally:   # the director's corrections stand even if this pass fails, and win over it
+        for w in words:
+            w.display = fixes.get(w.id, w.display)
+        known_names(words, names or {})
     return _valid_groups(data.get("keep_together", []), words), provider
 
 
@@ -147,7 +180,7 @@ def apply(words: list[Word], data: dict) -> None:
             w.cut, w.reason = True, "llm"
     for wid in data.get("restore", []):
         w = by_id.get(wid)
-        if w and w.cut and w.reason != "manual":
+        if w and w.cut and w.reason not in ("manual", "director"):
             w.cut, w.reason = False, None
     for w in words:
         w.maybe = None

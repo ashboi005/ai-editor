@@ -6,15 +6,17 @@ Nothing here renders; callers queue a preview render afterwards.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from typing import Callable
 
 from editor import assets, history, picker
+from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
 from editor.job import Job
-from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.roman import romanize
 from editor.timeline import place_words, total
@@ -85,6 +87,37 @@ def edit_plan(job: Job, label: str, fn: Callable[[EditPlan], None]) -> EditPlan:
         return plan
 
 
+def set_look(job: Job, *, style: str | None = None, color: str | None = None, size: str | None = None,
+             label: str = "Caption style") -> EditPlan:
+    if style is not None and style not in CAPTION_STYLES:
+        raise EditError(f"Unknown caption style '{style}' (use {', '.join(CAPTION_STYLES)})")
+    if color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        raise EditError("Caption colour must look like #FFE100.")
+    if size is not None and size not in CAPTION_SIZES:
+        raise EditError("Caption size must be s, m or l.")
+
+    def fn(plan: EditPlan) -> None:
+        new = plan.look.model_copy(update={k: v for k, v in (("style", style), ("color", color), ("size", size)) if v})
+        # Yellow marks the spoken word; where all the text gets the colour, white is the sensible start.
+        if color is None and style and style != plan.look.style and new.color.upper() in ("#FFE100", "#FFFFFF"):
+            new.color = "#FFFFFF" if style in ("plain", "single") else "#FFE100"
+        plan.look = new
+    return edit_plan(job, label, fn)
+
+
+def set_pace(job: Job, pace: str, label: str | None = None) -> EditPlan:
+    """How much of the pauses between words stays."""
+    if pace not in PACES:
+        raise EditError(f"Unknown pace '{pace}' (use {', '.join(PACES)})")
+    with job.lock:
+        clips, words = _load(job)
+        plan = job.load("plan.json", EditPlan)
+        history.snapshot(job, label or f"Pace: {pace}")
+        plan.pace = pace
+        job.save("plan.json", plan)
+        return plan_from_words(job, clips, words)
+
+
 def set_hook(job: Job, text: str, label: str = "Hook text") -> EditPlan:
     def fn(plan: EditPlan) -> None:
         plan.hook_text = text.strip()[:80] or None
@@ -141,7 +174,7 @@ def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str |
     return edit_plan(job, label or f"Layout {what} on words {a}-{b}", fn)
 
 
-def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "cut", at: str = "",
+def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "smooth", at: str = "",
              label: str | None = None) -> EditPlan:
     """Zoom while words from_word..to_word are spoken; zoom 1.0 removes zooms there. Screenshots
     and recordings shown on those words stay and are zoomed too."""
@@ -156,7 +189,7 @@ def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "
     if not any(a <= w.id <= b and not w.cut for w in words):
         raise EditError("Those words aren't in the video.")
     zoom = max(1.0, min(MAX_ZOOM, float(zoom or 1.0)))
-    look = {"zoom": zoom, "zoom_style": style if zoom > 1 else "cut", "zoom_at": point if zoom > 1 else None}
+    look = {"zoom": zoom, "zoom_style": style if zoom > 1 else "smooth", "zoom_at": point if zoom > 1 else None}
 
     def fn(plan: EditPlan) -> None:
         # Removing: only zoomed stretches are touched, other layouts stay exactly as they are.
@@ -453,12 +486,14 @@ def ui_state(job: Job) -> dict:
         placed = {p.word.id: p for p in place_words(words, plan.ranges)}
         out["words"] = [{"id": w.id, "clip": w.clip, "text": romanize(w.text),
                          "display": romanize(w.display) if w.display else w.display,
-                         "cut": w.cut, "reason": w.reason,
+                         "cut": w.cut, "reason": w.reason, "why": w.why,
                          "t": round(placed[w.id].start, 3) if w.id in placed else None,
                          "te": round(placed[w.id].end, 3) if w.id in placed else None}
                         for w in words]
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
-                       "cuts": len(plan.ranges), "hook_text": plan.hook_text}
+                       "cuts": len(plan.ranges), "hook_text": plan.hook_text,
+                       "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace}
+        out["brief"] = briefs.load(job).model_dump()
         out["segments"] = [s.model_dump() for s in plan.segments]
         amap = load_assets(job)
 

@@ -24,7 +24,18 @@
       <ol id="files" class="files"></ol>
       <div class="row">
         <input id="name" placeholder="Name (optional)">
-        <label class="check"><input type="checkbox" id="usellm" checked> Clean captions with AI</label>
+        <label class="check"><input type="checkbox" id="usellm" checked> Use AI (cuts, captions, images)</label>
+      </div>
+      <div class="brief">
+        <div class="tbar"><h3>How should it be edited?</h3>
+          <span class="row">
+            <select id="preset" title="Start from a saved set of choices"></select>
+            <button id="psave" title="Save these choices under a name">Save as preset</button>
+            <button id="pdel" class="danger" title="Delete this preset" hidden>Delete</button>
+            <button id="pdefault" title="Start with these choices every time">Make default</button>
+          </span></div>
+        <div id="suggest"></div>
+        <div id="brief"></div>
       </div>
       <button id="go" class="primary" disabled>Upload &amp; edit</button>
       <div id="prog" class="progress" hidden><div></div><span></span></div>

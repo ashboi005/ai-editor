@@ -11,10 +11,11 @@ from pathlib import Path
 
 from editor import agy, assets, llm, picker
 from editor import music as music_mod
+from editor.brief import IMAGE_RATE, Brief, wishes
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
-from editor.models import LAYOUTS, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.timeline import place_words, total
 
 log = logging.getLogger(__name__)
@@ -27,9 +28,9 @@ SCHEMA = {
             "properties": {
                 "from_word": {"type": "integer"}, "to_word": {"type": "integer"},
                 "layout": {"type": "string", "enum": list(LAYOUTS)},
-                "media": {"type": "string"}, "zoom": {"type": "number"},
+                "media": {"type": "string"}, "zoom": {"type": "number"}, "zoom_style": {"type": "string", "enum": ["smooth", "impact", "slow_in"]},
             },
-            "required": ["from_word", "to_word", "layout", "media", "zoom"],
+            "required": ["from_word", "to_word", "layout", "media", "zoom", "zoom_style"],
             "additionalProperties": False}},
         "overlays": {"type": "array", "items": {
             "type": "object",
@@ -45,9 +46,9 @@ SCHEMA = {
                   "properties": {"mood": {"type": "string"},
                                  "energy": {"type": "string", "enum": ["low", "medium", "high"]}},
                   "required": ["mood", "energy"], "additionalProperties": False},
-        "hook": {"type": "string"},
+        "hooks": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["segments", "overlays", "music", "hook"],
+    "required": ["segments", "overlays", "music", "hooks"],
     "additionalProperties": False,
 }
 
@@ -60,9 +61,10 @@ Return:
   * cutaway: the user's media fills the screen while they keep talking (voice continues). Use for screenshots and screen recordings when the speaker refers to them.
   * split: media on top, speaker below. Good for longer explanations of what's on screen.
   * bubble: media full screen with the speaker in a small circle. Good for demos/gameplay.
-  * face: speaker only, used ONLY to add a punch-in zoom (zoom 1.08-1.2) on an emphatic line.
-  media = a clip id from the media list ("" for face). zoom = 1.0 unless it's a punch-in.
-  Every user media item should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Punch-ins at most one per ~10 s.
+  * face: speaker only, used ONLY to add a zoom (zoom 1.1-1.25) on an emphatic line.
+  media = a clip id from the media list ("" for face). zoom = 1.0 unless it's a zoom.
+  zoom_style: smooth = glides in within half a second, holds, glides out (use this for nearly all) | impact = fast punch-in, only for a punchline or shock of 1-6 words | slow_in = slow push over one whole tense or emotional sentence. A zoom covers a full phrase of at least 1.2 s.
+  Every user media item should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Zooms: as often as the creator's wishes say.
 - overlays: small image cards that pop up while a thing is mentioned (1.5-4 s):
   * logo: brand/company/console/game logo when the brand is named. query = the brand name only, e.g. "PlayStation", "NVIDIA", "Xbox".
     When several brands are named together, or the speaker means a whole category ("AI tools", "consoles"), never pick one brand for it: query = 2-4 brand names separated by commas, e.g. "OpenAI, Claude, Gemini" or "PlayStation, Xbox, Nintendo". They appear side by side in one card.
@@ -71,14 +73,15 @@ Return:
   media = "" for logo/photo. position: "top" normally, "center" during a cutaway-free stretch with nothing at the top.
   Go through the whole transcript in order and make a card for EVERY specific product, device, app, service or brand the speaker names (their laptop, phone, MacBook, each tool they use) and for each category that has well-known brands. These cards are what makes the video interesting, so don't skip nameable things; do skip abstract ideas ("time", "setup", "job", "editing").
   at_word..until_word must be the exact words where the thing is NAMED, never later. If the speaker corrects a name ("Groq, not Grok"), show only the one they mean. Transcription can garble names ("ESO Predator" = Acer Predator): search for the real product.
-  At most one overlay every ~5 s (if two are closer, keep the more visual one), none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble. Don't repeat the same card.
+  As many as the creator's wishes say (if two are too close, keep the more visual one), none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble. Don't repeat the same card.
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
-- hook: a punchy 3-7 word on-screen title for the first seconds, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
+- hooks: 3 different options for the on-screen title of the first seconds, best first: one that states the payoff, one question, one bold claim. Each 3-7 punchy words, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
 
+The creator's wishes come first: where they conflict with the guidelines above, follow the wishes.
 Use only ids that appear in the transcript."""
 
 
-def _context(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
+def _context(clips: list[Clip], words: list[Word], plan: EditPlan, brief: Brief) -> str:
     placed = place_words(words, plan.ranges)
     tlines = "\n".join(f"{p.word.id}\tt={p.start:.1f}\t{p.word.shown}" for p in placed)
     media = [c for c in clips if c.role != Role.talk]
@@ -89,12 +92,14 @@ def _context(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
         + f" file={Path(c.src).name}" + (f" note={c.note}" if c.note else "")
         for c in media) or "(none)"
     moods = ", ".join(music_mod.moods()) or "(no music library)"
-    return (f"Video length: {total(plan.ranges):.1f}s\n\nUser media:\n{mlines}\n\n"
+    return (f"{wishes(brief)}\n\nVideo length: {total(plan.ranges):.1f}s\n\nUser media:\n{mlines}\n\n"
             f"Music moods: {moods}\n\nTranscript:\n{tlines}")
 
 
-def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
+def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
+             brief: Brief | None = None) -> EditPlan:
     """Turn raw LLM output into safe segments/overlays on the plan (in place) and return it."""
+    brief = brief or Brief()
     kept = {w.id for w in words if not w.cut}
     by_id = {c.id: c for c in clips}
     length = total(plan.ranges)
@@ -115,15 +120,16 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -
             if c is None or c.role == Role.talk:
                 continue
         zoom = float(s.get("zoom") or 1.0)
-        zoom = 1.0 if lay != "face" and zoom < 1.05 else max(1.0, min(1.3, zoom))
+        zoom = 1.0 if (lay != "face" and zoom < 1.05) or brief.zooms == "none" else max(1.0, min(1.4, zoom))
         if lay == "face" and zoom == 1.0:
             continue  # a face segment without zoom does nothing
         synced = bool(lay != "face" and by_id[media].sync_to)
         segs.append(Segment(id=f"s{i + 1}", from_word=a, to_word=b, layout=lay,
-                            media=media if lay != "face" else None, zoom=zoom, synced=synced))
+                            media=media if lay != "face" else None, zoom=zoom, synced=synced,
+                            zoom_style=s.get("zoom_style") if s.get("zoom_style") in ZOOM_STYLES else "smooth"))
         taken.append((a, b))
 
-    max_n = max(1, int(length * settings().assets.max_per_second))
+    max_n = max(1, int(length * IMAGE_RATE[brief.images])) if brief.images != "none" else 0
     ovs: list[Overlay] = []
     last_end = -1.0
     for i, o in enumerate(sorted(data.get("overlays", []), key=lambda o: o.get("at_word", 0))):
@@ -152,8 +158,9 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan) -
         last_end = placed[b].end if b in placed else start
     plan.segments, plan.overlays = segs, ovs
 
-    hook = (data.get("hook") or "").strip()
-    plan.hook_text = hook[:60] or plan.hook_text
+    hooks = [str(h).strip()[:60] for h in data.get("hooks") or [data.get("hook") or ""] if str(h).strip()][:3]
+    plan.hook_options = hooks or plan.hook_options
+    plan.hook_text = hooks[0] if hooks else plan.hook_text
     m = data.get("music") or {}
     plan.music = Music(mood=str(m.get("mood") or ""), energy=m.get("energy") or "medium", track=None)
     return plan
@@ -248,13 +255,16 @@ def ask_planner(job: Job, context: str) -> tuple[dict, str]:
 
 
 def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
-              use_llm: bool = True) -> tuple[EditPlan, str]:
-    """Fill segments/overlays/music/hook. Returns (plan, provider or 'rules')."""
+              use_llm: bool = True, brief: Brief | None = None) -> tuple[EditPlan, str]:
+    """Fill segments/overlays/music/hook. Returns (plan, provider or 'rules'). Whatever the user
+    already put there while checking the cut stays."""
+    brief = brief or Brief()
     provider = "rules"
+    mine = plan.model_copy(deep=True)
     if use_llm and llm.available():
         try:
-            data, provider = ask_planner(job, _context(clips, words, plan))
-            validate(data, clips, words, plan)
+            data, provider = ask_planner(job, _context(clips, words, plan, brief))
+            validate(data, clips, words, plan, brief)
             place_unused(clips, words, plan)
         except llm.LLMUnavailable as e:
             log.warning("Visual plan via LLM failed, using rules: %s", e)
@@ -262,8 +272,42 @@ def make_plan(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
             provider = "rules"
     else:
         fallback(clips, words, plan)
-    choose_music(plan)
+    _keep_mine(plan, mine)
+    if not (mine.music and mine.music.track):
+        wanted_music(plan, brief)
     return plan, provider
+
+
+def _keep_mine(plan: EditPlan, mine: EditPlan) -> None:
+    """Merge layouts, cards, hook and music the user set by hand over the planner's."""
+    busy = [(s.from_word, s.to_word) for s in mine.segments] + [(o.at_word, o.until_word) for o in mine.overlays]
+
+    def free(a: int, b: int) -> bool:
+        return not any(a <= y and x <= b for x, y in busy)
+    shown = {s.media for s in mine.segments if s.media}
+    if mine.segments:
+        plan.segments = [s for s in plan.segments if free(s.from_word, s.to_word) and s.media not in shown]
+    for i, s in enumerate(plan.segments if mine.segments else [], start=1):
+        s.id = f"s{len(mine.segments) + 100 + i}"
+    plan.segments = sorted(plan.segments + mine.segments, key=lambda s: s.from_word)
+    cards = [o for o in plan.overlays if free(o.at_word, o.until_word)] if busy else plan.overlays
+    plan.overlays = sorted(cards + mine.overlays, key=lambda o: o.at_word)
+    plan.hook_text = mine.hook_text or plan.hook_text
+    if mine.music and mine.music.track:
+        plan.music = mine.music
+
+
+def wanted_music(plan: EditPlan, brief: Brief) -> None:
+    """Music the way the brief asks: a certain song, off, or a fitting one."""
+    choose_music(plan)
+    track = next((t for t in music_mod.load_manifest() if t.file == brief.music
+                  and (music_mod.music_dir() / t.file).exists()), None)
+    if track:
+        plan.music = Music(mood=track.mood, energy=track.energy, track=track.file,
+                           offset=music_mod.start_for(track, total(plan.ranges)))
+    if plan.music:
+        plan.music.volume_db = brief.music_db
+        plan.music.enabled = brief.music != "off"
 
 
 def choose_music(plan: EditPlan, exclude: str | None = None) -> None:

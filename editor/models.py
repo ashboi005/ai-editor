@@ -47,7 +47,8 @@ class Word(BaseModel):
     conf: float = 1.0
     display: str | None = None  # caption text after polish (Roman Hinglish, proper casing)
     cut: bool = False
-    reason: str | None = None   # filler | retake | false_start | cue | manual | llm
+    reason: str | None = None   # filler | retake | false_start | cue | manual | llm | director
+    why: str | None = None      # the director's reason for a cut, shown in the transcript
     maybe: str | None = None    # ambiguous candidate the LLM should decide, e.g. "retake"
 
     @property
@@ -77,7 +78,20 @@ class Range(BaseModel):
 LAYOUTS = ("face", "cutaway", "split", "bubble")
 
 
-ZOOM_STYLES = ("cut", "impact", "slow_in", "slow_out")
+ZOOM_STYLES = ("smooth", "impact", "slow_in", "slow_out", "cut")
+CAPTION_STYLES = ("highlight", "plain", "single", "pop")
+CAPTION_SIZES = {"s": 0.8, "m": 1.0, "l": 1.25}
+PACES = ("relaxed", "normal", "snappy")
+
+
+class Look(BaseModel):
+    """How the burned-in captions look."""
+
+    # highlight: 1-3 words, the spoken one coloured | plain: 1-3 words, one colour
+    # single: one big word at a time | pop: words pop in one by one as they're spoken
+    style: str = "highlight"
+    color: str = "#FFE100"       # the spoken word; for plain and single, all the text
+    size: str = "m"              # s | m | l
 
 
 class Segment(BaseModel):
@@ -91,7 +105,7 @@ class Segment(BaseModel):
     media_start: float = 0.0     # where in the b-roll to start (ignored when synced)
     synced: bool = False         # follow the talk clip's cuts using Clip.sync_offset
     zoom: float = 1.0            # zoom on the main picture (1.0 = none)
-    zoom_style: str = "cut"      # cut | impact | slow_in | slow_out (see zoom.py)
+    zoom_style: str = "smooth"   # smooth | impact | slow_in | slow_out | cut (see zoom.py)
     zoom_at: list[float] | None = None  # [x, y] of the point to zoom to (0-1); None = the face
 
 
@@ -141,3 +155,6 @@ class EditPlan(BaseModel):
     overlays: list[Overlay] = Field(default_factory=list)
     music: Music | None = None
     hook_text: str | None = None
+    hook_options: list[str] = Field(default_factory=list)  # suggestions to pick from
+    look: Look = Field(default_factory=Look)
+    pace: str = "normal"         # how much of the pauses stays: relaxed | normal | snappy

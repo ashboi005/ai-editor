@@ -128,7 +128,7 @@ def test_validate_drops_bad_llm_output():
     }
     plan.validate(data, clips, words, p)
     assert [(s.layout, s.from_word) for s in p.segments] == [("cutaway", 2), ("bubble", 20), ("face", 30)]
-    assert p.segments[-1].zoom == 1.3
+    assert p.segments[-1].zoom == 1.4
     assert [(o.kind, o.at_word) for o in p.overlays] == [("photo", 26), ("image", 35)]
     assert p.overlays[1].candidates == ["c2"]
     assert p.hook_text == "PS6 is coming" and p.music.mood == "hype"

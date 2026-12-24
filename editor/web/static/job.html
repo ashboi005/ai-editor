@@ -20,6 +20,16 @@
     <a id="dl" class="button" hidden>⬇ Download</a>
   </header>
   <div id="banner" class="banner" hidden></div>
+  <div id="checkcut" class="banner check" hidden>
+    <span class="grow"><b>Check the cut.</b> <span id="cutinfo"></span> Watch it, then cut or restore words below. Images, zooms and music come next.</span>
+    <button id="bfinish" class="primary">Looks good, continue</button>
+  </div>
+  <dialog id="redobox">
+    <h2>Make the whole edit again</h2>
+    <p class="muted">Starts over from your original clips. Your manual changes are replaced, and Undo brings this version back.</p>
+    <div id="redobrief"></div>
+    <div class="row end"><button id="redono">Cancel</button><button id="redoyes" class="primary">Redo edit</button></div>
+  </dialog>
 
   <main class="editor">
     <aside class="left">
@@ -35,6 +45,14 @@
           <input id="hook" placeholder="Shown at the top for the first 3 s">
           <button id="hooksave">Set</button>
         </div>
+        <div id="hooks" class="chips"></div>
+      </section>
+
+      <section class="panel">
+        <h3>Captions &amp; pace</h3>
+        <div id="look"></div>
+        <div class="row" style="margin-top:8px"><span class="muted">Pauses between words</span>
+          <select id="pace"><option value="relaxed">Relaxed</option><option value="normal">Normal</option><option value="snappy">Snappy</option></select></div>
       </section>
 
       <section class="panel">
@@ -110,10 +128,11 @@
           </span>
           <span class="grp"><b class="glabel" title="Moves the camera closer while you say these words">Zoom</b>
             <select id="zstyle" title="How the zoom moves">
+              <option value="smooth">Smooth (glides in)</option>
               <option value="impact">Impact (fast punch-in)</option>
               <option value="slow_in">Slow push in</option>
               <option value="slow_out">Slow pull out</option>
-              <option value="cut">Instant</option>
+              <option value="cut">Instant (no movement)</option>
             </select>
             <select id="zamount" title="How much">
               <option value="1.1">Subtle</option>

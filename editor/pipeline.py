@@ -7,8 +7,9 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from editor import agy, director, history, llm, loudness, music, polish
+from editor import brief as briefs
 from editor import captions as cap
-from editor import history, llm, loudness, music, polish
 from editor import plan as visual
 from editor.clean import clean, kept_ranges
 from editor.config import settings
@@ -31,8 +32,10 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
     version = (prev.version + 1) if prev else 1
     if fresh:
         prev = None
+    wanted = briefs.load(job)
+    pace = prev.pace if prev else wanted.pace
     kt = keep_together if keep_together is not None else (prev.keep_together if prev else [])
-    ranges = snap(kept_ranges(words, clips, loudness.load(job, clips)), settings().video.fps)
+    ranges = snap(kept_ranges(words, clips, loudness.load(job, clips), pace), settings().video.fps)
     placed = place_words(words, ranges)
     plan = EditPlan(
         version=version,
@@ -43,6 +46,9 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
         overlays=prev.overlays if prev else [],
         music=prev.music if prev else None,
         hook_text=prev.hook_text if prev else None,
+        hook_options=prev.hook_options if prev else [],
+        look=prev.look if prev else wanted.look,
+        pace=pace,
     )
     job.save("plan.json", plan)
     return plan
@@ -64,7 +70,8 @@ def render_job(job: Job, quality: str = "preview") -> Path:
         length = total(plan.ranges)
         if not plan.ranges:
             raise ValueError("Everything is cut - restore some words before rendering.")
-        cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text)
+        cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text,
+                      look=plan.look, keep=plan.keep_together)
         cap.write_srt(placed, plan.captions, job.file("captions.srt"))
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
@@ -94,10 +101,12 @@ def latest_output(job: Job, quality: str) -> Path | None:
 
 def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm: bool = True,
             quality: str = "preview", roles: dict[str, Role] | None = None,
-            notes: dict[str, str] | None = None) -> dict:
+            notes: dict[str, str] | None = None, brief: briefs.Brief | None = None) -> dict:
     """Run every stage on an existing job folder. Updates status.json as it goes."""
     t0 = time.time()
     try:
+        if brief is not None:
+            job.save("brief.json", brief)
         job.set_status("processing", "ingest", f"Preparing {len(files)} file(s)")
         clips = ingest(job, files, roles=roles, notes=notes)
         log.info("Ingested %d clip(s): %s", len(clips),
@@ -111,7 +120,7 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
         raise
 
 
-def redo(job: Job, *, use_llm: bool = True, quality: str = "preview") -> dict:
+def redo(job: Job, *, use_llm: bool = True, quality: str = "preview", brief: briefs.Brief | None = None) -> dict:
     """Make the edit again from the saved clips and transcript with the current rules (no upload
     or transcription). One undo step brings the previous edit back."""
     t0 = time.time()
@@ -121,6 +130,8 @@ def redo(job: Job, *, use_llm: bool = True, quality: str = "preview") -> dict:
         snapped = job.has("plan.json")
         if snapped:
             history.snapshot(job, "Redo edit from scratch")
+        if brief is not None:
+            job.save("brief.json", brief)
         try:
             return _edit(job, clips, transcript, use_llm, quality, t0)
         except Exception:
@@ -133,38 +144,87 @@ def redo(job: Job, *, use_llm: bool = True, quality: str = "preview") -> dict:
 
 
 def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, quality: str, t0: float) -> dict:
-    """Everything after transcription: clean, captions, visual plan, images, render, review."""
-    job.set_status("processing", "clean", "Removing fillers, retakes and pauses")
+    """Everything after transcription: the cut (rules, director, captions), then the dressing
+    (layouts, images, zooms, music, review). The brief can ask to stop in between."""
+    stats = _cut(job, clips, transcript, use_llm)
+    if use_llm and briefs.load(job).check_cut:
+        job.set_status("processing", "render", "Rendering the cut for you to check")
+        out = render_job(job, quality)
+        stats |= {"output": str(out), "elapsed_s": round(time.time() - t0, 1)}
+        job.save("stats.json", stats)
+        job.set_status("ready", message="Check the cut", awaiting="cut")
+        return stats
+    return _dress(job, clips, use_llm, quality, t0, stats)
+
+
+def finish(job: Job, *, use_llm: bool = True, quality: str = "preview") -> dict:
+    """The user looked at the cut and is happy: add images, zooms, music and the review."""
+    t0 = time.time()
+    try:
+        history.snapshot(job, "Images, zooms and music")
+        stats = job.load("stats.json", dict) if job.has("stats.json") else {}
+        return _dress(job, job.load("clips.json", list[Clip]), use_llm, quality,
+                      t0 - float(stats.get("elapsed_s") or 0), stats)
+    except Exception as e:
+        job.set_status("ready", message=f"Couldn't finish the edit: {e}")   # still awaiting: can be tried again
+        raise
+
+
+def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> dict:
+    brief, prefs = briefs.load(job), briefs.prefs()
+    job.set_status("processing", "clean", "Removing fillers, retakes and pauses", awaiting=None)
     romanize_words(transcript.words, use_llm=use_llm)
-    loudness.tighten_words(transcript.words, loudness.load(job, clips))
+    loud = loudness.load(job, clips)
+    loudness.tighten_words(transcript.words, loud)
     words = clean(transcript.words)
 
     keep_together: list[list[int]] = []
-    llm_used = None
-    if use_llm and llm.available():
-        job.set_status("processing", "polish", "Cleaning captions with the LLM")
+    llm_used, directed = None, {}
+    if use_llm and (llm.available() or agy.exe()):
+        job.set_status("processing", "direct", "AI is reading the whole recording and choosing what stays")
         try:
-            keep_together, llm_used = polish.polish(words)
+            directed = director.direct(job, clips, words, brief, loud)
+        except Exception as e:  # noqa: BLE001 - without a director the rules' cut is still a good edit
+            log.warning("AI director skipped: %s", e)
+        job.set_status("processing", "polish", "Cleaning captions with AI")
+        try:
+            keep_together, llm_used = polish.polish(
+                words, job.dir / "review" / "captions", topic=directed.get("topic", ""),
+                misheard=directed.get("misheard"), names=prefs.names)
         except llm.LLMUnavailable as e:
             log.warning("Polish pass skipped: %s", e)
     elif use_llm:
-        log.warning("No LLM API key configured; skipping polish pass.")
+        log.warning("No LLM API key configured; skipping the AI passes.")
     for w in words:
         w.maybe = None
     job.save("words.json", words)
-
     plan = plan_from_words(job, clips, words, keep_together, fresh=True)
+    return {
+        "job": str(job.dir),
+        "transcriber": transcript.provider,
+        "llm": llm_used or "none",
+        "director": {k: v for k, v in directed.items() if k != "misheard"} or None,
+        "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
+        "seconds_out": round(total(plan.ranges), 2),
+        "cuts": dict(Counter(w.reason for w in words if w.cut)),
+        "cut_count": len(plan.ranges),
+        "caption_groups": len(plan.captions),
+    }
 
+
+def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, stats: dict) -> dict:
+    words, plan = job.load("words.json", list[Word]), job.load("plan.json", EditPlan)
     job.set_status("processing", "plan", "Planning layouts, images and music")
-    plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm)
+    plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm, brief=briefs.load(job))
     # Card ids never repeat within a job: old cards stay on disk so undo can show them.
     used = max((int(a.overlay[1:]) for a in load_assets(job).values()
                 if a.overlay and a.overlay[1:].isdigit()), default=0)
-    for n, ov in enumerate(plan.overlays, start=used + 1):
+    for n, ov in enumerate((o for o in plan.overlays if not o.asset), start=used + 1):
         ov.id = f"o{n}"
     if plan.overlays:
         job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
         visual.resolve_assets(job, clips, plan, words)
+    plan.version = max(plan.version, job.load("plan.json", EditPlan).version) + (1 if history.entries(job) else 0)
     job.save("plan.json", plan)
     if plan.music and plan.music.track:
         music.mark_used(plan.music.track)
@@ -188,26 +248,19 @@ def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, qu
                 log.warning("AI review failed: %s", e)
                 reviewed = {"error": str(e)[:300]}
     plan = job.load("plan.json", EditPlan)
-
     stats = {
-        "job": str(job.dir),
+        **stats,
         "output": str(out),
-        "transcriber": transcript.provider,
-        "llm": llm_used or "none",
         "planner": planner,
         "segments": len(plan.segments),
         "overlays": len(plan.overlays),
         "music": plan.music.track if plan.music else None,
         "review": reviewed,
-        "talk_seconds_in": round(sum(c.duration for c in clips if c.role == Role.talk), 2),
         "seconds_out": round(total(plan.ranges), 2),
-        "cuts": dict(Counter(w.reason for w in words if w.cut)),
-        "cut_count": len(plan.ranges),
-        "caption_groups": len(plan.captions),
         "elapsed_s": round(time.time() - t0, 1),
     }
     job.save("stats.json", stats)
-    job.set_status("ready", message="Ready for review")
+    job.set_status("ready", message="Ready for review", awaiting=None)
     return stats
 
 

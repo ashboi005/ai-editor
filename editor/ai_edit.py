@@ -18,7 +18,7 @@ from editor.clean import split_phrases
 from editor.config import settings
 from editor.edits import FRAMES, EditError, _load
 from editor.job import Job
-from editor.models import LAYOUTS, ZOOM_STYLES, EditPlan, Role
+from editor.models import CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, EditPlan, Role
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
-       "unsupported"]
+       "caption_style", "pace", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
 SCHEMA = {
@@ -59,12 +59,14 @@ Words:
 - cut: remove words. ids = word ids to remove ("remove the part about X", "cut the first sentence").
 - restore: bring back removed words. ids = word ids currently CUT.
 - caption: change how ONE word appears in captions. ids = [word id], text = new caption text ("" hides that word's caption, e.g. stray letters of a misheard word). Audio doesn't change.
+- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size>", leave out what shouldn't change. styles: highlight = 1-3 words, the spoken one coloured | plain = 1-3 words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. Example: "single #FFFFFF l".
+- pace: how much of the pauses between words stays in the whole video. text = relaxed | normal | snappy.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
 - frame: how a talk clip is framed. target = clip id, text = "fill" (crop) or "fitblur" (whole frame over blur).
 - layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words).
 - zoom: zoom the picture while words are spoken. ids = [first, last word id]. text = "<factor> <style>", target = where to zoom.
-  factor: 1.1 subtle, 1.2 normal, 1.35 strong, up to 2.5 to crop in on a detail. style: impact = fast punch-in with energy ("impact zoom", "punch in", "zoom on this word") | slow_in = slow push in over the words | slow_out = starts close, slowly pulls out | cut = jumps in instantly and holds (also for "crop to ...").
+  factor: 1.1 subtle, 1.2 normal, 1.35 strong, up to 2.5 to crop in on a detail. style: smooth = glides in within half a second, holds, glides out (the default: use it unless something else is asked for) | impact = fast punch-in with energy ("impact zoom", "punch in", "zoom hard on this word") | slow_in = slow push in over the words | slow_out = starts close, slowly pulls out | cut = jumps in instantly and holds (only when asked for an instant/hard zoom, and for "crop to ...").
   target: "" = the speaker's face | "center" | "top left", "bottom right" etc. | "x,y" = the point to bring to the middle, as fractions of the picture itself from its top left, e.g. "0.75,0.3" (look at the preview frames to find it; blurred bars around a landscape video don't count as picture). Works on the speaker and on screenshots/recordings shown on those words; the layout stays.
   Impact zooms work best on 1-6 words, slow ones on a whole sentence. Requesting a zoom where one exists replaces it. Asked for several ("zoom on the important words"), choose the most emphatic moments, at most one every ~5 s.
 - remove_zoom: take zooms away. ids = [first, last word id] of the stretch; for "remove all zooms" use the first and last word id of the transcript. Screenshots and recordings stay on screen.
@@ -137,6 +139,7 @@ def _context(job: Job) -> str:
     return (f"Clips:\n{clip_lines}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
             f"Music library:\n{library}\n\n"
+            f"Captions: {plan.look.style} {plan.look.color} {plan.look.size}\nPace: {plan.pace}\n"
             f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
             f"Transcript:\n{word_lines}")
 
@@ -168,7 +171,7 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
                 notes.append("Skipped a zoom without a number.")
                 continue
             factor = float(m.group()) / (100 if float(m.group()) >= 100 else 1)   # "120%" -> 1.2
-            style = next((x for x in ZOOM_STYLES if x in text.lower().replace(" ", "_").replace("-", "_")), "cut")
+            style = next((x for x in ZOOM_STYLES if x in text.lower().replace(" ", "_").replace("-", "_")), "smooth")
             try:
                 parse_focus(target)
             except ValueError:
@@ -187,6 +190,10 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "target": target})
         elif kind == "search_image" and target in ov_ids and text:
             good.append({"op": kind, "target": target, "text": text})
+        elif kind == "caption_style" and (look := _look(text)):
+            good.append({"op": kind, "text": text, "look": look})
+        elif kind == "pace" and text.lower() in PACES:
+            good.append({"op": kind, "text": text.lower()})
         elif kind in ("music", "music_volume") and text:
             good.append({"op": kind, "text": text})
         elif kind == "unsupported":
@@ -194,6 +201,19 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
         else:
             notes.append(f"Skipped an invalid '{kind}' operation.")
     return good, notes
+
+
+def _look(text: str) -> dict:
+    """"single #FFFFFF l" -> {"style": "single", "color": "#FFFFFF", "size": "l"}"""
+    out = {}
+    for part in text.replace(",", " ").split():
+        if part.lower() in CAPTION_STYLES:
+            out["style"] = part.lower()
+        elif re.fullmatch(r"#[0-9A-Fa-f]{6}", part):
+            out["color"] = part.upper()
+        elif part.lower() in CAPTION_SIZES:
+            out["size"] = part.lower()
+    return out
 
 
 def _volume(text: str, current: float) -> float:
@@ -209,6 +229,10 @@ def _apply_one(job: Job, op: dict) -> None:
     kind, text, target = op["op"], op.get("text", ""), op.get("target", "")
     if kind == "hook":
         edits.set_hook(job, text)
+    elif kind == "caption_style":
+        edits.set_look(job, **op["look"])
+    elif kind == "pace":
+        edits.set_pace(job, text)
     elif kind == "layout":
         edits.set_layout(job, *op["ids"], text, media=target or None)
     elif kind == "zoom":

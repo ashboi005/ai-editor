@@ -220,25 +220,12 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        worker.start()
-        # A job interrupted by a server restart would otherwise look busy forever. Clips of a long
-        # recording have everything they need, so they just start again.
         for job in reversed(Job.all()):
-            status = job.status()
-            if status.get("state") in ("queued", "processing", "rendering"):
-                if status.get("parent") and not status.get("preview_file"):
-                    if job.has("transcript.json") and job.has("clips.json"):
-                        job.set_status("queued", "process", AGAIN)
-                        edit_clip(job)
-                    else:       # half cut out: its topic is still waiting and is cut again
-                        shutil.rmtree(job.dir, ignore_errors=True)
-                    continue
-                usable = job.has("plan.json") or (sessions.is_session(job) and sessions.load(job).topics)
-                job.set_status("ready" if usable else "error",
-                               message="Interrupted by a server restart")
-            if sessions.is_session(job):
-                for tid in sessions.waiting(job):
-                    cut_out(job, tid)
+            try:
+                resume(job)
+            except Exception:  # noqa: BLE001 - one broken folder must not keep the app from starting
+                logging.getLogger(__name__).exception("Couldn't pick up %s again", job.id)
+        worker.start()
         stop = threading.Event()
 
         def purger():
@@ -285,6 +272,24 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                 shutil.copyfileobj(f.file, fh, 4 * 1024 * 1024)
             out.append(dest)
         return out
+
+    def resume(job: Job) -> None:
+        """At start: a job interrupted by a restart would otherwise look busy forever. Clips of a
+        long recording have everything they need, so they just start again."""
+        status = job.status()
+        if status.get("state") in ("queued", "processing", "rendering"):
+            if status.get("parent") and not status.get("preview_file"):
+                if job.has("transcript.json") and job.has("clips.json"):
+                    job.set_status("queued", "process", AGAIN)
+                    edit_clip(job)
+                else:       # half cut out: its topic is still waiting and is cut again
+                    shutil.rmtree(job.dir, ignore_errors=True)
+                return
+            usable = job.has("plan.json") or (sessions.is_session(job) and sessions.load(job).topics)
+            job.set_status("ready" if usable else "error", message="Interrupted by a server restart")
+        if sessions.is_session(job):
+            for tid in sessions.waiting(job):
+                cut_out(job, tid)
 
     def edit_clip(child: Job) -> None:
         worker.submit(child, "process", lambda: process_ready(child), queued_message="Waiting for its turn to be edited")

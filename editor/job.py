@@ -7,6 +7,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
@@ -18,6 +19,7 @@ from editor.config import path, settings
 T = TypeVar("T")
 
 _locks: dict[str, threading.RLock] = {}
+_io_locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
@@ -77,6 +79,13 @@ class Job:
         with _locks_guard:
             return _locks.setdefault(str(self.dir), threading.RLock())
 
+    @property
+    def _io(self) -> threading.RLock:
+        """Held only while one of the job's JSON files is read or written. Windows refuses to
+        replace a file that another thread has open."""
+        with _locks_guard:
+            return _io_locks.setdefault(str(self.dir), threading.RLock())
+
     def file(self, name: str) -> Path:
         return self.dir / name
 
@@ -87,12 +96,20 @@ class Job:
         else:
             text = json.dumps(_dump(data), indent=2, ensure_ascii=False)
         tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, p)  # atomic, so a reader never sees a half-written file
-        return p
+        with self._io:
+            tmp.write_text(text, encoding="utf-8")
+            for wait in (.02, .05, .1, .3, .5, None):
+                try:
+                    os.replace(tmp, p)  # atomic, so a reader never sees a half-written file
+                    return p
+                except PermissionError:     # another program (virus scanner, backup) has it open
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
 
     def load(self, name: str, kind: type[T]) -> T:
-        raw = self.file(name).read_text(encoding="utf-8")
+        with self._io:
+            raw = self.file(name).read_text(encoding="utf-8")
         return TypeAdapter(kind).validate_json(raw)
 
     def has(self, name: str) -> bool:
@@ -102,15 +119,17 @@ class Job:
     def status(self) -> dict:
         if self.has("status.json"):
             try:
-                return json.loads(self.file("status.json").read_text(encoding="utf-8"))
+                with self._io:
+                    return json.loads(self.file("status.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 pass
         return {"state": "ready" if self.has("plan.json") else "new", "stage": "", "message": ""}
 
     def set_status(self, state: str, stage: str = "", message: str = "", **extra) -> None:
-        data = {**self.status(), "state": state, "stage": stage, "message": message,
-                "updated": datetime.now().isoformat(timespec="seconds"), **extra}
-        self.save("status.json", data)
+        with self._io:
+            data = {**self.status(), "state": state, "stage": stage, "message": message,
+                    "updated": datetime.now().isoformat(timespec="seconds"), **extra}
+            self.save("status.json", data)
 
 
 def _dump(obj):

@@ -214,3 +214,40 @@ def test_waiting_render_shows_why(client, monkeypatch):  # noqa: F811
         wait_for(lambda: said)
     t.join(10)
     assert said == ["Waiting for another video to finish rendering", "Rendering preview", "preview rendered"]
+
+
+def test_status_written_and_read_from_many_threads(jobs):
+    job, errors = jobs[0], []
+    job.set_status("ready", keep="me")
+
+    def hammer(i):
+        try:
+            for n in range(60):
+                job.set_status("processing", f"s{i}", str(n), **{f"k{i}": n})
+                assert job.status().get("keep") == "me"
+        except Exception as e:  # noqa: BLE001
+            errors.append(repr(e))
+    ts = [threading.Thread(target=hammer, args=(i,)) for i in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errors, errors[:3]
+    assert all(job.status()[f"k{i}"] == 59 for i in range(6))       # nobody's fields got lost
+
+
+def test_restart_with_the_real_worker(session, monkeypatch):  # noqa: F811
+    ids, edited = with_topics(session, monkeypatch), []
+    fake_cut(monkeypatch)
+    monkeypatch.setattr(web, "process_ready", lambda j: (edited.append(j.id), j.set_status("ready", preview_file="x")))
+    for tid in ids:
+        sessions.ask(session, tid)
+    session.set_status("queued", "make-t1")
+    for n in range(4):
+        j = Job.create(f"c{n}")
+        j.save("clips.json", [])
+        j.save("transcript.json", Transcript(provider="t", words=[]))
+        j.set_status("queued", parent=session.id)
+    broken = Job.create("broken")
+    broken.set_status("queued")
+    (broken.dir / "session.json").write_text("{")                  # one bad folder must not stop the app
+    with TestClient(web.create_app(Worker(parallel=3), purge_enabled=False)):
+        wait_for(lambda: len(edited) == 8 and session.status()["state"] == "ready")

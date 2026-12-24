@@ -21,13 +21,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import edits, export, llm, purge, sessions
+from editor import edits, export, llm, purge, sessions, subtitles
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
-from editor.models import Clip, Role
+from editor.models import Clip, EditPlan, Role
 from editor.pipeline import finish, latest_output, process, process_ready, render_job, redo
 from editor.worker import Worker
 
@@ -108,6 +108,12 @@ class LookBody(BaseModel):
     style: str | None = None
     color: str | None = None
     size: str | None = None
+    place: str | None = None        # captions-only videos: "" (usual) | top | middle | bottom
+
+
+class CaptionsBody(BaseModel):
+    language: str
+    prompt: str | None = None
 
 
 class PaceBody(BaseModel):
@@ -148,6 +154,14 @@ def get_job(job_id: str) -> Job:
     if not p.is_dir():
         raise HTTPException(404, "Job not found")
     return Job(p)
+
+
+def full_edit(job_id: str) -> Job:
+    """For everything a captions-only video doesn't have: cuts, layouts, images, music..."""
+    job = get_job(job_id)
+    if subtitles.is_captions(job):
+        raise HTTPException(400, "This video only gets captions, so that can't be changed here.")
+    return job
 
 
 def free_gb() -> float:
@@ -203,6 +217,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         s = edits.ui_state(job)
         if sessions.is_session(job):
             s["session"] = sessions.ui(job)
+        if subtitles.is_captions(job):
+            s["captions"] = subtitles.load(job).model_dump()
         return s
 
     def save_uploads(files: list[UploadFile], job: Job) -> list[Path]:
@@ -344,6 +360,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             out.append({"id": job.id, "status": s["status"], "plan": s.get("plan"),
                         "clips": len(s.get("clips", [])), "final": "final" in s,
                         "session": len(sessions.load(job).topics) if sessions.is_session(job) else None,
+                        "captions": subtitles.is_captions(job),
                         "preview": s.get("preview", {}).get("url"), "mb": folder_mb(job.dir)})
         return out
 
@@ -403,6 +420,45 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         worker.submit(job, "session", task, queued_message="Uploaded, waiting to process")
         return {"id": job.id}
 
+    # ---- captions on a finished video ----------------------------------------------------
+    @app.post("/api/captions")
+    async def create_captions(files: list[UploadFile] = File(...), meta: str = Form("{}")):
+        try:
+            m = json.loads(meta)
+            r = subtitles.Request.model_validate(m.get("request") or {})
+        except ValueError as e:
+            raise HTTPException(400, f"Something in the form isn't valid: {e}")
+        if len(files) != 1:
+            raise HTTPException(400, "Upload one finished video at a time.")
+        job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
+        saved = await run_in_threadpool(save_uploads, files, job)
+        job.save(subtitles.FILE, r)
+        fixture = Path(m["fixture"]) if m.get("fixture") and os.environ.get("EDITOR_ALLOW_FIXTURE") == "1" else None
+
+        def task():
+            subtitles.process(job, saved[0], r, fixture=fixture)
+            shutil.rmtree(job.dir / "uploads", ignore_errors=True)
+        job.set_status("queued", "upload", "Uploaded, waiting to process")
+        worker.submit(job, "process", task, queued_message="Uploaded, waiting to process")
+        return {"id": job.id}
+
+    @app.post("/api/jobs/{job_id}/captions")
+    def post_captions(job_id: str, body: CaptionsBody):
+        """Captions again from the saved transcript: another language, or a note about names."""
+        job = get_job(job_id)
+        if not subtitles.is_captions(job) or not job.has("clips.json") or not any(job.media_dir.glob("c1.*")):
+            raise HTTPException(400, "The video isn't here any more. Upload it again.")
+        if job.status().get("state") in ("queued", "processing", "rendering"):
+            raise HTTPException(409, "Job is busy")
+        old = subtitles.load(job)
+        look = job.load("plan.json", EditPlan).look if job.has("plan.json") else old.look
+        try:
+            r = subtitles.Request(language=body.language, look=look, prompt=old.prompt if body.prompt is None else body.prompt)
+        except ValueError as e:
+            raise HTTPException(400, f"Something in the form isn't valid: {e}")
+        worker.submit(job, "captions", lambda: subtitles.again(job, r), queued_message="Waiting to make the captions")
+        return state(job)
+
     def recording(job_id: str) -> Job:
         job = get_job(job_id)
         if not sessions.is_session(job) or not job.has("transcript.json"):
@@ -444,7 +500,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/clips/{clip_id}")
     def post_frame(job_id: str, clip_id: str, body: FrameBody):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         try:
             edits.set_frame(job, clip_id, body.frame)
         except edits.EditError as e:
@@ -454,7 +510,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/hook")
     def post_hook(job_id: str, body: TextBody):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         edits.set_hook(job, body.text)
         queue_render(job)
         return state(job)
@@ -469,15 +525,15 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/look")
     def post_look(job_id: str, body: LookBody):
-        return edit(get_job(job_id), edits.set_look, style=body.style, color=body.color, size=body.size)
+        return edit(get_job(job_id), edits.set_look, style=body.style, color=body.color, size=body.size, place=body.place)
 
     @app.post("/api/jobs/{job_id}/pace")
     def post_pace(job_id: str, body: PaceBody):
-        return edit(get_job(job_id), edits.set_pace, body.pace)
+        return edit(full_edit(job_id), edits.set_pace, body.pace)
 
     @app.post("/api/jobs/{job_id}/finish")
     def post_finish(job_id: str):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         if job.status().get("awaiting") != "cut":
             raise HTTPException(409, "This video isn't waiting for you to check the cut.")
         if job.status().get("state") in ("queued", "processing"):
@@ -487,26 +543,26 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/segments")
     def post_segment(job_id: str, body: LayoutBody):
-        return edit(get_job(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
+        return edit(full_edit(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
                     media=body.media, zoom=body.zoom, media_start=body.media_start, synced=body.synced)
 
     @app.post("/api/jobs/{job_id}/zoom")
     def post_zoom(job_id: str, body: ZoomBody):
-        return edit(get_job(job_id), edits.set_zoom, body.from_word, body.to_word, body.zoom, body.style, body.at)
+        return edit(full_edit(job_id), edits.set_zoom, body.from_word, body.to_word, body.zoom, body.style, body.at)
 
     @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
     def delete_segment(job_id: str, seg_id: str):
-        return edit(get_job(job_id), edits.remove_segment, seg_id)
+        return edit(full_edit(job_id), edits.remove_segment, seg_id)
 
     @app.post("/api/jobs/{job_id}/overlays")
     def post_overlay(job_id: str, body: OverlayBody):
-        return edit(get_job(job_id), edits.add_overlay, body.at_word, body.until_word, body.kind,
+        return edit(full_edit(job_id), edits.add_overlay, body.at_word, body.until_word, body.kind,
                     query=body.query, media=body.media, position=body.position)
 
     @app.post("/api/jobs/{job_id}/overlays/upload")
     async def upload_new_overlay(job_id: str, at_word: int = Form(...), until_word: int = Form(...),
                                  file: UploadFile = File(...)):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         data = await file.read(16 * 1024 * 1024 + 1)
         if len(data) > 16 * 1024 * 1024:
             raise HTTPException(413, "Image too large (16 MB max)")
@@ -514,7 +570,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/overlays/{ov_id}")
     def patch_overlay(job_id: str, ov_id: str, body: OverlayPatch):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         if body.asset:
             return edit(job, edits.choose_asset, ov_id, body.asset)
         if body.next:
@@ -526,7 +582,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/overlays/{ov_id}/upload")
     async def upload_overlay(job_id: str, ov_id: str, file: UploadFile = File(...)):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         data = await file.read(16 * 1024 * 1024 + 1)
         if len(data) > 16 * 1024 * 1024:
             raise HTTPException(413, "Image too large (16 MB max)")
@@ -534,16 +590,16 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.delete("/api/jobs/{job_id}/overlays/{ov_id}")
     def delete_overlay(job_id: str, ov_id: str):
-        return edit(get_job(job_id), edits.remove_overlay, ov_id)
+        return edit(full_edit(job_id), edits.remove_overlay, ov_id)
 
     @app.post("/api/jobs/{job_id}/music")
     def post_music(job_id: str, body: MusicBody):
-        return edit(get_job(job_id), edits.set_music, enabled=body.enabled, mood=body.mood,
+        return edit(full_edit(job_id), edits.set_music, enabled=body.enabled, mood=body.mood,
                     track=body.track, volume_db=body.volume_db, next_track=body.next)
 
     @app.post("/api/jobs/{job_id}/review")
     def post_review(job_id: str):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         if not job.has("plan.json"):
             raise HTTPException(400, "Job hasn't finished processing")
         from editor import review
@@ -566,7 +622,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.post("/api/jobs/{job_id}/review/apply")
     def post_review_apply(job_id: str, body: IndexBody):
         from editor import review
-        return edit(get_job(job_id), review.apply_one, body.index)
+        return edit(full_edit(job_id), review.apply_one, body.index)
 
     @app.post("/api/jobs/{job_id}/ai")
     def post_ai(job_id: str, body: PromptBody):
@@ -628,7 +684,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/redo")
     def post_redo(job_id: str, body: BriefBody | None = None):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         if not job.has("transcript.json") or not (job.dir / "media").exists():
             raise HTTPException(400, "This job's media is gone, so it can't be redone. Upload it again.")
         if job.status().get("state") in ("queued", "processing", "rendering"):
@@ -639,7 +695,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/export")
     def post_export(job_id: str):
-        job = get_job(job_id)
+        job = full_edit(job_id)
         if not job.has("plan.json"):
             raise HTTPException(400, "Job hasn't finished processing")
 

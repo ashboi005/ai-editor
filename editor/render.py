@@ -300,17 +300,52 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
     return g
 
 
+def _fonts(job: Job, font_file: str) -> None:
+    fonts = job.dir / "fonts"
+    fonts.mkdir(exist_ok=True)
+    src = Path(font_file)
+    if src.exists() and not (fonts / src.name).exists():
+        shutil.copy2(src, fonts / src.name)
+
+
+def burn(job: Job, clip: Clip, quality: str, out_name: str, font_file: str) -> Path:
+    """Captions-only mode: the finished video with captions.ass burned in. Nothing else changes:
+    same size, frame rate and length, and the sound is copied as it is."""
+    _fonts(job, font_file)
+    info = ff.probe(job.file(clip.media))
+    video = next(s for s in info["streams"] if s.get("codec_type") == "video")
+    audio = next(s for s in info["streams"] if s.get("codec_type") == "audio")
+    if quality == "preview":
+        short = min(settings().video.preview_width, clip.width, clip.height)
+        w, h = ((-2, short) if clip.landscape else (short, -2))
+        size = f"scale={w}:{h}"
+    else:
+        size = "scale=trunc(iw/2)*2:trunc(ih/2)*2"      # H.264 needs even sizes; a no-op for nearly all videos
+    encode = ff.video_encoder_args(quality)
+    rate = int(video.get("bit_rate") or info["format"].get("bit_rate") or 0)
+    if quality == "final" and rate:   # don't blow the file up: captions add little to what's there
+        cap = int(max(rate * (1.5 if video.get("codec_name") == "h264" else 2.5), 4_000_000))
+        encode += ["-maxrate", str(cap), "-bufsize", str(cap * 2)]
+    sound = ["-c:a", "copy"] if audio.get("codec_name") in ("aac", "mp3") else ["-c:a", "aac", "-b:a", "256k"]
+    out_dir = job.dir / "out"
+    out_dir.mkdir(exist_ok=True)
+    out, tmp = out_dir / out_name, out_dir / f".tmp_{out_name}"
+    try:
+        ff.run(["-i", clip.media, "-map", "0:v:0", "-map", "0:a:0", "-vf", f"{size},ass=captions.ass:fontsdir=fonts,format=yuv420p",
+                *encode, *sound, "-movflags", "+faststart", tmp.relative_to(job.dir).as_posix()], cwd=job.dir)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return out
+
+
 def render(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], quality: str = "preview",
            captions_file: str | None = "captions.ass", out_name: str | None = None,
            assets: dict[str, Asset] | None = None, music: tuple[Path, float] | None = None) -> Path:
     v = settings().video
     W, H = (v.preview_width, v.preview_height) if quality == "preview" else (v.width, v.height)
 
-    fonts = job.dir / "fonts"
-    fonts.mkdir(exist_ok=True)
-    font_src = Path(settings().captions.font_file)
-    if font_src.exists() and not (fonts / font_src.name).exists():
-        shutil.copy2(font_src, fonts / font_src.name)
+    _fonts(job, settings().captions.font_file)
 
     g = build_graph(job, clips, plan, words, W, H, v.fps, captions_file, assets, music)
     graph_file = job.file(f"graph_{quality}.txt")

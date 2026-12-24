@@ -16,7 +16,7 @@ from editor.config import settings
 from editor.ingest import ingest
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Role, Transcript, Word
-from editor.render import render, snap
+from editor.render import burn, render, snap
 from editor.roman import romanize_words
 from editor.timeline import place_words, total
 from editor.transcribe import transcribe
@@ -30,6 +30,12 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
     over (no layouts, cards, music or hook from the previous one)."""
     prev = job.load("plan.json", EditPlan) if job.has("plan.json") else None
     version = (prev.version + 1) if prev else 1
+    if prev and prev.language:      # captions only: the video itself is never cut
+        kt = keep_together if keep_together is not None else prev.keep_together
+        plan = prev.model_copy(update={"version": version, "keep_together": kt, "captions": cap.group(
+            place_words(words, prev.ranges), kt, cap.canvas(clips[0], prev.language))})
+        job.save("plan.json", plan)
+        return plan
     if fresh:
         prev = None
     wanted = briefs.load(job)
@@ -70,14 +76,18 @@ def render_job(job: Job, quality: str = "preview") -> Path:
         length = total(plan.ranges)
         if not plan.ranges:
             raise ValueError("Everything is cut - restore some words before rendering.")
+        on = cap.canvas(clips[0], plan.language) if plan.language else cap.canvas()
         cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text,
-                      look=plan.look, keep=plan.keep_together)
+                      look=plan.look, keep=plan.keep_together, on=on)
         cap.write_srt(placed, plan.captions, job.file("captions.srt"))
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
     name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
-    out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
-                 music=music.resolve(plan.music))
+    if plan.language:
+        out = burn(job, clips[0], quality, name, on.font_file)
+    else:
+        out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
+                     music=music.resolve(plan.music))
     job.set_status("ready", message=f"{quality} rendered",
                    **{f"{quality}_version": plan.version, f"{quality}_file": name})
     for old in (job.dir / "out").glob(f"{quality}*.mp4"):

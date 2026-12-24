@@ -65,6 +65,14 @@ use_agy = true
 agy_model = "gemini-helium-low"
 agy_timeout = 120
 
+[captions_only]
+# "Just add captions": there is no director to spot misheard words first, so this pass is a
+# stronger model than [caption_ai]. It also translates when English captions are asked for.
+use_agy = true
+agy_model = "gemini-helium-medium"
+agy_timeout = 240
+words_per_call = 900
+
 [captions]
 font_name = "Arial Black"
 font_file = "C:/Windows/Fonts/ariblk.ttf"
@@ -85,6 +93,14 @@ highlight_scale = 112
 position_y = 0.70
 # How long the hook/title text stays on screen at the start (seconds).
 hook_seconds = 3.0
+# Captions-only mode. Wide (landscape) videos have room for longer lines.
+wide_max_words = 6
+wide_max_chars = 32
+# Font for captions in Hindi script (Windows' own; index 1 in the file is the bold one).
+hindi_font_name = "Nirmala UI"
+hindi_font_file = "C:/Windows/Fonts/Nirmala.ttc"
+hindi_font_index = 1
+hindi_font_scale = 1.2      # this font looks smaller than Arial Black at the same size
 
 [assets]
 # Candidates kept per overlay (swap between them in the UI without searching again).

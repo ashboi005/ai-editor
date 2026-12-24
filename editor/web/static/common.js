@@ -51,7 +51,8 @@ const LENGTHS = [["keep", "Keep everything (only cut retakes)"], ["tighten", "Ti
                  ["30", "About 30 seconds"], ["60", "About 1 minute"], ["90", "About 1½ minutes"], ["170", "Under 3 minutes"], ["custom", "Other length…"]];
 const opts = (list, on) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === on ? "selected" : ""}>${esc(l)}</option>`).join("");
 
-function lookPicker(look) {
+const PLACES = [["", "Usual place"], ["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]];
+function lookPicker(look, places = false) {
   return `<div class="looks" role="radiogroup" aria-label="Caption style">${CAPTION_LOOKS.map(([v, l, d]) => `
       <button type="button" class="look lk-${v} ${v === look.style ? "on" : ""}" data-look="${v}" role="radio" aria-checked="${v === look.style}" title="${d}">
         <span class="demo" style="--c:${esc(look.color)}">${v === "single" ? "<b>HAI</b>" : "<i>YEH</i> <b>NAYA</b> <i>HAI</i>"}</span><small>${l}</small></button>`).join("")}
@@ -59,6 +60,7 @@ function lookPicker(look) {
     <div class="row wrap">
       <label class="chk">Colour <input type="color" data-f="color" value="${esc(look.color)}" title="The spoken word, or all the text for One word and Plain"></label>
       <label class="chk">Size <select data-f="size">${opts([["s", "Small"], ["m", "Normal"], ["l", "Large"]], look.size)}</select></label>
+      ${places ? `<label class="chk">Position <select data-f="place" title="Usual: lower third on vertical videos, near the bottom on wide ones">${opts(PLACES, look.place || "")}</select></label>` : ""}
     </div>`;
 }
 // White is the sensible start where all the text gets the colour, yellow where only one word does.
@@ -109,6 +111,33 @@ function briefForm(box, prefs, start, inClips = false) {
                look: { style: look.style, color: f("color").value.toUpperCase(), size: f("size").value } };
     },
   };
+}
+
+// Captions-only mode: language, look, and anything the AI should know.
+const CAPTION_LANGS = [["hinglish", "Hinglish", "yeh game bahut accha hai"], ["hindi", "हिन्दी (Hindi)", "यह game बहुत अच्छा है"], ["english", "English", "this game is really good"]];
+function captionsForm(box, start) {
+  let look = { ...start.look }, lang = start.language;
+  box.innerHTML = `
+    <div class="blabel">Captions in</div>
+    <div class="langs" role="radiogroup" aria-label="Caption language">${CAPTION_LANGS.map(([v, l, d]) => `
+      <button type="button" class="mode" data-lang="${v}" role="radio"><b>${l}</b><small>${d}</small></button>`).join("")}</div>
+    <div class="hint muted">Speak in Hindi, English or a mix. Hindi speech is translated only if you choose English.</div>
+    <div class="blabel">Style</div><div data-looks></div>
+    <textarea data-f="prompt" rows="2" maxlength="2000" placeholder='Names or words to get right (optional), e.g. "it is about Dune 3; names: Pattinson, Chani, Villeneuve"'>${esc(start.prompt || "")}</textarea>`;
+  const f = name => box.querySelector(`[data-f="${name}"]`);
+  const draw = () => {
+    box.querySelector("[data-looks]").innerHTML = lookPicker(look, true);
+    box.querySelectorAll("[data-lang]").forEach(b => { b.classList.toggle("on", b.dataset.lang === lang); b.setAttribute("aria-checked", b.dataset.lang === lang); });
+  };
+  box.onclick = e => {
+    const l = e.target.closest("[data-lang]"), k = e.target.closest("[data-look]");
+    if (l) lang = l.dataset.lang;
+    if (k) look = { ...look, style: k.dataset.look, color: lookColor(k.dataset.look, look.color) };
+    if (l || k) draw();
+  };
+  box.onchange = e => { const n = e.target.dataset.f; if (["color", "size", "place"].includes(n)) { look[n] = e.target.value; if (n === "color") draw(); } };
+  draw();
+  return { value: () => ({ language: lang, look: { ...look, color: look.color.toUpperCase() }, prompt: f("prompt").value.trim() }) };
 }
 
 // Clips mode: how many clips, and what each is about ("Clip 2 is about ___, about ___ long").

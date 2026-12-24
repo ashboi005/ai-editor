@@ -39,8 +39,40 @@ function previewStale() {
   return S.plan && S.preview && S.preview.version != null && S.preview.version !== S.plan.version;
 }
 
+// ---------------------------------------------------------------- captions-only videos
+// The page is the same editor with everything hidden that would change the video itself.
+const CAP_STAGES = [["ingest", "Preparing your video"], ["transcribe", "Transcribing"], ["polish", "Correcting the captions (AI)"], ["render", "Adding the captions"], ["final", "Full-quality video"]];
+let capSetup = false, capShown = "";
+function setupCaptions() {
+  if (!S.captions || capSetup) return;
+  capSetup = true;
+  document.body.classList.add("caponly");
+  document.title = `Captions · ${JOB}`;
+  $("#bcut").textContent = "Hide (X)"; $("#brestore").textContent = "Show (R)";
+  $("#keyshint").textContent = "Click = jump · drag or Shift+click = select · E edit caption · X hide · R show again · Space play";
+  $("#aihint").textContent = "captions only: wording, spelling, style, position";
+  $("#selinfo").textContent = "Select words to fix or hide their captions";
+  $("#prompt").placeholder = 'e.g. "Kojima is spelled wrong everywhere" · "captions thode upar karo" · "white, one word at a time"';
+}
+function renderCaptions() {
+  if (!S.captions) return;
+  const st = S.status.state, clip = S.clips?.[0];
+  if (clip?.w) $(".player").style.cssText = `aspect-ratio:${clip.w}/${clip.h};width:min(100%, calc(62vh * ${clip.w} / ${clip.h}))`;
+  const now = S.plan?.language || S.captions.language, key = now + "|" + S.captions.prompt;
+  if (key !== capShown) { capShown = key; $("#caplang").value = now; $("#capnote").value = S.captions.prompt; }
+  $("#capagain").disabled = $("#caplang").disabled = BUSY.has(st) || st === "archived" || !S.clips;
+  if (S.status.failed && st === "ready") showBanner(S.status.failed, true);
+  else if (S.stats?.note && st === "ready") showBanner(S.stats.note);
+  if (S.plan) $("#meta").textContent = [fmtTime(S.plan.duration), CAPTION_LANGS.find(l => l[0] === now)?.[1] + " captions", S.stats?.transcriber, S.stats?.llm !== "none" && S.stats?.llm].filter(Boolean).join(" · ");
+}
+function captionsAgain(ask = true) {
+  if (ask && S.history && !confirm("Make all captions again? Your own caption changes are replaced. Undo brings them back.")) return;
+  mutate("/captions", { language: $("#caplang").value, prompt: $("#capnote").value.trim() });
+}
+
 // ---------------------------------------------------------------- rendering
 function render() {
+  setupCaptions();
   const st = S.status.state;
   const pill = $("#pill");
   pill.className = "pill " + st;
@@ -111,6 +143,8 @@ function render() {
   if (S.status.parent) { $("#parent").hidden = false; $("#parent").href = "/job/" + encodeURIComponent(S.status.parent); }
   $("#dlexport").hidden = !S.export;
   if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
+  renderCaptions();
+  $("#bredo").hidden = !!S.captions && !retry;
   renderTranscript();
   showDisk();
 }
@@ -120,7 +154,7 @@ function renderLook() {
   const key = JSON.stringify([S.plan?.look, S.plan?.hook_options]);
   if (!S.plan || key === lookShown) return;   // don't rebuild under the user's cursor
   lookShown = key;
-  $("#look").innerHTML = lookPicker(S.plan.look);
+  $("#look").innerHTML = lookPicker(S.plan.look, !!S.captions);
   $("#pace").value = S.plan.pace;
   $("#hooks").innerHTML = (S.plan.hook_options || []).map(h => `<button data-hook="${esc(h)}">${esc(h)}</button>`).join("");
 }
@@ -263,7 +297,7 @@ function renderReview() {
 
 function renderSelbar2() {
   const ready = S.plan && S.status.state !== "archived";
-  $("#selbar2").hidden = !ready || !sel.size;
+  $("#selbar2").hidden = !ready || !sel.size || !!S.captions;
   if ($("#selbar2").hidden) return;
   const media = (S.clips || []).filter(c => c.role !== "talk");
   const stills = media.filter(c => c.role === "still");
@@ -293,9 +327,10 @@ function renderTranscript() {
   const box = $("#transcript");
   if (!S.words) {
     const cur = S.status.stage;
-    const idx = STAGES.findIndex(([k]) => k === cur);
+    const stages = S.captions ? CAP_STAGES : STAGES;
+    const idx = stages.findIndex(([k]) => k === cur);
     box.innerHTML = S.status.state === "error" ? `<div class="muted">Processing failed. See the message above.</div>` :
-      `<div class="stages">${STAGES.map(([k, label], i) =>
+      `<div class="stages">${stages.map(([k, label], i) =>
         `<div class="stage ${i < idx ? "done" : i === idx ? "active" : ""}">${i < idx ? "✓" : i === idx ? "●" : "○"} ${label}</div>`).join("")}</div>`;
     return;
   }
@@ -316,7 +351,7 @@ function renderTranscript() {
     if (segOf[w.id]) cls.push("seg", "l-" + segOf[w.id].layout);
     if (ovOf[w.id]) cls.push("ovw");
     if (ovOf[w.id] && ovOf[w.id].at_word === w.id) html += `<span class="ovtag" title="image card ${esc(ovOf[w.id].id)}">${esc(ovOf[w.id].id)}</span>`;
-    const title = w.cut ? (w.why ? `AI cut this: ${w.why}` : `cut: ${w.reason || "manual"}`) + (w.display ? ` · caption: ${w.display}` : "")
+    const title = w.cut ? (w.why ? `AI cut this: ${w.why}` : `${S.captions ? "no caption" : "cut"}: ${w.reason || "manual"}`) + (w.display ? ` · caption: ${w.display}` : "")
                         : (w.display && w.display !== w.text ? `heard: ${w.text}` : `${fmtTime(w.t)}`);
     if (w.display === "") cls.push("nocap");
     const label = w.display === "" ? w.text : (w.display ?? w.text);
@@ -331,7 +366,7 @@ function updateSelbar() {
   const ids = [...sel];
   const words = ids.map(id => S.words[id]).filter(Boolean);
   const nCut = words.filter(w => w.cut).length;
-  $("#selinfo").textContent = ids.length ? `${ids.length} word${ids.length === 1 ? "" : "s"} selected` : "Select words to cut, restore or fix captions";
+  $("#selinfo").textContent = ids.length ? `${ids.length} word${ids.length === 1 ? "" : "s"} selected` : (S.captions ? "Select words to fix or hide their captions" : "Select words to cut, restore or fix captions");
   const ready = S.status.state !== "archived";
   $("#bcut").disabled = !ready || !words.length || nCut === words.length;
   $("#brestore").disabled = !ready || !nCut;
@@ -405,7 +440,7 @@ async function mutate(path, body, method) {
 
 function cutSel() {
   const ids = [...sel].filter(id => !S.words[id].cut);
-  if (ids.length) mutate("/words", { cut: ids, label: `Cut ${ids.length} word(s)` });
+  if (ids.length) mutate("/words", { cut: ids, label: `${S.captions ? "Hide" : "Cut"} ${ids.length} word(s)` });
 }
 function restoreSel() {
   const ids = [...sel].filter(id => S.words[id].cut);
@@ -591,6 +626,7 @@ document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/
 $("#breview").onclick = () => mutate("/review");
 let redoBrief = null;
 $("#bredo").onclick = async () => {
+  if (S.captions) return captionsAgain(false);
   try { redoBrief = briefForm($("#redobrief"), await api("/api/prefs"), S.brief); $("#redobox").showModal(); }
   catch (e) { showBanner(e.message, true); }
 };
@@ -601,6 +637,7 @@ $("#hooks").onclick = e => { const h = e.target.dataset.hook; if (h) mutate("/ho
 $("#pace").onchange = e => mutate("/pace", { pace: e.target.value });
 $("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); });
 $("#look").addEventListener("change", e => { const f = e.target.dataset.f; if (f) mutate("/look", { [f]: f === "color" ? e.target.value.toUpperCase() : e.target.value }); });
+$("#capagain").onclick = () => captionsAgain();
 $("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 from editor.config import settings
-from editor.models import CAPTION_SIZES, Look
+from editor.models import CAPTION_PLACES, CAPTION_SIZES, Clip, Look
 from editor.roman import romanize
 from editor.timeline import Placed
 
@@ -15,9 +16,46 @@ from editor.timeline import Placed
 SINGLE_SCALE = 1.6   # one word at a time leaves room for bigger letters
 
 
-def group(placed: list[Placed], keep_together: list[list[int]]) -> list[list[int]]:
+@dataclass(frozen=True)
+class Canvas:
+    """What captions are drawn on: the 9:16 frame of an edit, or the shape of a finished video."""
+    w: int
+    h: int
+    font_name: str
+    font_file: str
+    font_index: int = 0      # which font of a .ttc collection
+    bold: bool = False
+    font_scale: float = 1.0
+    max_words: int = 3
+    max_chars: int = 16
+    wide: bool = False
+
+    def y(self, look: Look) -> int:
+        if look.place == "" and self.wide:
+            return int(self.h * CAPTION_PLACES["bottom"])
+        return int(self.h * (settings().captions.position_y if look.place == "" else CAPTION_PLACES[look.place]))
+
+
+def canvas(clip: Clip | None = None, language: str | None = None) -> Canvas:
+    """Without a clip: the normal vertical edit. With one: that video's own shape, scaled so its
+    short side is 1080 and letters are as big as in a normal edit."""
+    c, v = settings().captions, settings().video
+    font = {"font_name": c.font_name, "font_file": c.font_file}
+    if language == "hindi":     # the normal font has no Hindi letters
+        font = {"font_name": c.hindi_font_name, "font_file": c.hindi_font_file,
+                "font_index": c.hindi_font_index, "bold": True, "font_scale": c.hindi_font_scale}
+    if clip is None or not clip.width or not clip.height:
+        return Canvas(v.width, v.height, **font, max_words=c.max_words, max_chars=c.max_chars)
+    k = 1080 / min(clip.width, clip.height)
+    wide = clip.width > clip.height * 1.2
+    return Canvas(round(clip.width * k), round(clip.height * k), **font, wide=wide,
+                  max_words=c.wide_max_words if wide else c.max_words, max_chars=c.wide_max_chars if wide else c.max_chars)
+
+
+def group(placed: list[Placed], keep_together: list[list[int]], on: Canvas | None = None) -> list[list[int]]:
     """Split placed words into caption groups of word ids."""
     c = settings().captions
+    max_words, max_chars = (on.max_words, on.max_chars) if on else (c.max_words, c.max_chars)
     term_of = {}
     for g in keep_together:
         for wid in g:
@@ -41,7 +79,7 @@ def group(placed: list[Placed], keep_together: list[list[int]]) -> list[list[int
             prev = cur[-1]
             gap = unit[0].start - prev.end
             ends_sentence = bool(re.search(r"[.?!।,]$", prev.word.shown))
-            too_long = (len(cur) + len(unit) > c.max_words) or (chars(cur + unit) > c.max_chars)
+            too_long = (len(cur) + len(unit) > max_words) or (chars(cur + unit) > max_chars)
             if gap > c.group_pause or ends_sentence or too_long:
                 groups.append([p.word.id for p in cur])
                 cur = []
@@ -66,7 +104,7 @@ def _escape(text: str) -> str:
 
 def _caption_text(p: Placed, upper: bool) -> str:
     t = p.word.shown.strip()
-    t = re.sub(r"[,.]$", "", t)  # trailing commas/periods look noisy on screen
+    t = re.sub(r"[,.।]$", "", t)  # trailing commas/periods look noisy on screen
     return _escape(t.upper() if upper else t)
 
 
@@ -84,26 +122,27 @@ def _units(g: list[Placed], keep: list[list[int]]) -> list[list[Placed]]:
 
 
 @lru_cache(maxsize=4096)
-def _text_width(text: str, font_file: str) -> float:
+def _text_width(text: str, font_file: str, index: int = 0) -> float:
     """Width of the text at ASS font size 1 (libass sizes fonts by line height, not em)."""
     from PIL import ImageFont
     try:
-        f = ImageFont.truetype(font_file, 100)
+        f = ImageFont.truetype(font_file, 100, index=index)
     except OSError:
         return 0.55 * len(text)
     return f.getlength(text) / sum(f.getmetrics())
 
 
 def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: float,
-              hook: str | None = None, look: Look | None = None, keep: list[list[int]] = ()) -> Path:
+              hook: str | None = None, look: Look | None = None, keep: list[list[int]] = (),
+              on: Canvas | None = None) -> Path:
     c = settings().captions
-    v = settings().video
     look = look or Look()
-    W, H = v.width, v.height
+    on = on or canvas()
+    W, H = on.w, on.h
     # A caption set to "" is hidden (audio stays, e.g. stray letters of a misheard word).
     by_id = {p.word.id: p for p in placed if p.word.display != ""}
-    x, y = W // 2, int(H * c.position_y)
-    size = CAPTION_SIZES.get(look.size, 1.0) * (SINGLE_SCALE if look.style == "single" else 1.0)
+    x, y = W // 2, on.y(look)
+    size = CAPTION_SIZES.get(look.size, 1.0) * (SINGLE_SCALE if look.style == "single" else 1.0) * on.font_scale
     colour = _hex_bgr(look.color)
 
     lines = [
@@ -118,8 +157,8 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Cap,{c.font_name},{round(c.font_size * size)},{c.primary_colour},{c.highlight_colour},"
-        f"{c.outline_colour},&H80000000,0,0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,60,60,0,1",
+        f"Style: Cap,{on.font_name},{round(c.font_size * size)},{c.primary_colour},{c.highlight_colour},"
+        f"{c.outline_colour},&H80000000,{-1 if on.bold else 0},0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,60,60,0,1",
         # Hook: white text on a solid box near the top, shown at the start.
         f"Style: Hook,{c.font_name},{int(c.font_size * 0.8)},&H00FFFFFF,&H00FFFFFF,&H00141414,"
         f"&H00141414,0,0,0,0,100,100,0,0,3,18,0,8,80,80,{int(H * 0.12)},1",
@@ -134,7 +173,7 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
 
     def fit(ps: list[Placed]) -> int:
         """Scale in % that keeps the line inside the frame."""
-        w = _text_width(" ".join(_caption_text(p, c.uppercase) for p in ps), c.font_file) * c.font_size * size
+        w = _text_width(" ".join(_caption_text(p, c.uppercase) for p in ps), on.font_file, on.font_index) * c.font_size * size
         return min(100, int(100 * (W - 120) / w)) if w else 100
 
     def say(start: float, end: float, body: str) -> None:

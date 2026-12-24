@@ -36,6 +36,7 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
 
 - **One video:** upload any number of files in order (talking clips, screen recordings, screenshots). They become one Short.
 - **Clips from a long recording:** upload a Discord call, stream or podcast (hours are fine). See [Clips mode](#clips-mode).
+- **Just add captions:** upload a finished video and get the same video back with captions. See [Captions only](#captions-only).
 - **How should it be edited?** The brief the AI follows:
   - a free prompt, length, pace, zooms, pop-up images, music and its level
   - caption style (highlight, pop-in, one word, plain), colour and size
@@ -54,6 +55,20 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
 4. The recording's page lists the clips, plus other topics it found that you can make with one click. **Look for more clips** searches again without uploading or transcribing again.
 
 The recording stays on disk until you delete it there, or 7 days without changes. Finished clips don't need it. Saving an upload briefly needs about twice the recording's size.
+
+### Captions only
+
+For a video you already edited. Nothing is cut: size, shape, frame rate, length and sound stay the same.
+
+1. Choose the captions' language. You can speak Hindi, English or a mix:
+   - **Hinglish:** as spoken, Hindi in Roman letters
+   - **Hindi:** as spoken, Hindi in Hindi script, English words in English letters
+   - **English:** Hindi lines are translated, English lines stay as spoken
+2. Choose a style (highlight, pop-in, one word, plain), colour, size and position. Name anything the AI must spell right.
+3. The AI corrects misheard words and spelling and hides "um"s and stutters. The preview and the full-quality video are both rendered.
+4. On the video's page, fix or hide single words, change the style, or tell the AI box what to change. **Make captions again** switches the language from the saved transcript, without another upload. After changes, press **Render final**.
+
+In translated lines the words share the line's time, so the highlighted word is approximate. HDR videos come out as normal 8-bit video.
 
 **Editor:**
 
@@ -114,7 +129,7 @@ Without keys: `uv run python -m editor run samples/talk1_portrait.mp4 --fixture 
 
 Every threshold lives in `config/settings.toml`:
 - cleanup: gap tightening per pace, retake similarity
-- AI director and caption models (`[director]`, `[caption_ai]`)
+- AI director and caption models (`[director]`, `[caption_ai]`, `[captions_only]`)
 - captions: font, size, colours
 - image search: per-overlay count, minimum size
 - AI review: backends, models, which fixes auto-apply

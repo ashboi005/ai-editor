@@ -40,7 +40,7 @@
       </div>
       <div id="meta" class="meta"></div>
 
-      <section class="panel">
+      <section class="panel" data-full>
         <h3>Hook text</h3>
         <div class="row">
           <input id="hook" placeholder="Shown at the top for the first 3 s">
@@ -50,35 +50,43 @@
       </section>
 
       <section class="panel">
-        <h3>Captions &amp; pace</h3>
+        <h3>Captions<span data-full> &amp; pace</span></h3>
         <div id="look"></div>
-        <div class="row" style="margin-top:8px"><span class="muted">Pauses between words</span>
+        <div class="row" data-full style="margin-top:8px"><span class="muted">Pauses between words</span>
           <select id="pace"><option value="relaxed">Relaxed</option><option value="normal">Normal</option><option value="snappy">Snappy</option></select></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-cap>
+        <h3>Language</h3>
+        <div class="row"><span class="muted">Captions in</span>
+          <select id="caplang" class="grow"><option value="hinglish">Hinglish</option><option value="hindi">हिन्दी (Hindi)</option><option value="english">English</option></select></div>
+        <textarea id="capnote" rows="2" maxlength="2000" placeholder="Names or words to get right (optional)"></textarea>
+        <button id="capagain" title="Uses the saved transcript, so nothing is uploaded again. Undo brings the current captions back.">Make captions again</button>
+      </section>
+
+      <section class="panel" data-full>
         <h3>Music</h3>
         <div id="music"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-full>
         <h3>Image cards <span class="muted hint">copy any image, select words, press Ctrl+V</span></h3>
         <div id="overlays"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-full>
         <h3>Layouts</h3>
         <div id="segments"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-full>
         <h3>Clips</h3>
         <div id="clips"></div>
       </section>
 
       <section class="panel dangerzone">
         <h3>After uploading</h3>
-        <button id="bexport" title="Timeline + media for DaVinci Resolve / Premiere">Export for DaVinci</button>
+        <button id="bexport" data-full title="Timeline + media for DaVinci Resolve / Premiere">Export for DaVinci</button>
         <a id="dlexport" class="button" hidden>⬇ Export zip</a>
         <button id="srt">⬇ Captions (.srt)</button>
         <button id="cleanup" class="danger" title="Deletes videos, keeps the small edit files">Delete media</button>
@@ -88,7 +96,7 @@
 
     <section class="right">
       <section class="panel ai">
-        <h3>Ask AI to change anything <span class="muted hint">it knows the whole video, every take, and the words you select</span></h3>
+        <h3>Ask AI to change anything <span class="muted hint" id="aihint">it knows the whole video, every take, and the words you select</span></h3>
         <div class="row">
           <textarea id="prompt" rows="2" placeholder='e.g. "I said the setup line three times, keep the second take instead of the third" · "yeh part hata do" (select words first) · "PS5 ka logo dikhao jab PlayStation bolu"'></textarea>
           <button id="send" class="primary">Apply</button>
@@ -96,7 +104,7 @@
         <div id="log" class="log"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-full>
         <div class="tbar">
           <h3>AI review</h3>
           <button id="breview" title="A stronger model checks captions, cuts, layouts and images (with frames of the preview) and fixes what it can">Review edit</button>
@@ -107,7 +115,7 @@
       <section class="panel">
         <div class="tbar">
           <h3>Transcript</h3>
-          <span class="muted">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
+          <span class="muted" id="keyshint">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
         </div>
         <div class="selwrap">
         <div id="selbar" class="selbar">
@@ -160,7 +168,7 @@
         </div>
         </div>
         <div id="transcript" class="transcript"></div>
-        <div class="legend">
+        <div class="legend" data-full>
           <span><i style="background:var(--orange)"></i>filler</span>
           <span><i style="background:var(--purple)"></i>retake / false start</span>
           <span><i style="background:var(--blue)"></i>cue word</span>

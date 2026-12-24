@@ -50,12 +50,16 @@ class Word(BaseModel):
     reason: str | None = None   # filler | retake | false_start | cue | manual | llm | director
     why: str | None = None      # the director's reason for a cut, shown in the transcript
     maybe: str | None = None    # ambiguous candidate the LLM should decide, e.g. "retake"
+    script: str = "roman"       # "hindi" = captions in Hindi script were asked for (captions-only mode)
+
+    def letters(self, text: str) -> str:
+        # romanize() is a no-op for Roman text; it is the last guard for anything typed or
+        # suggested by an AI in Hindi script.
+        return text if self.script == "hindi" else romanize(text)
 
     @property
     def shown(self) -> str:
-        # romanize() is a no-op for Roman text; it is the last guard for anything typed or
-        # suggested by an AI in Hindi script.
-        return romanize(self.display if self.display is not None else self.text)
+        return self.letters(self.display if self.display is not None else self.text)
 
 
 class Transcript(BaseModel):
@@ -82,6 +86,9 @@ ZOOM_STYLES = ("smooth", "impact", "slow_in", "slow_out", "cut")
 CAPTION_STYLES = ("highlight", "plain", "single", "pop")
 CAPTION_SIZES = {"s": 0.8, "m": 1.0, "l": 1.25}
 PACES = ("relaxed", "normal", "snappy")
+# Where captions sit in a finished video (captions-only mode): middle of the text, from the top.
+# "" = the usual place: lower third on vertical videos, near the bottom on wide ones.
+CAPTION_PLACES = {"": 0.70, "top": 0.16, "middle": 0.50, "bottom": 0.84}
 
 
 class Look(BaseModel):
@@ -92,6 +99,7 @@ class Look(BaseModel):
     style: str = "highlight"
     color: str = "#FFE100"       # the spoken word; for plain and single, all the text
     size: str = "m"              # s | m | l
+    place: str = ""              # see CAPTION_PLACES; only used by captions-only videos
 
 
 class Segment(BaseModel):
@@ -158,3 +166,5 @@ class EditPlan(BaseModel):
     hook_options: list[str] = Field(default_factory=list)  # suggestions to pick from
     look: Look = Field(default_factory=Look)
     pace: str = "normal"         # how much of the pauses stays: relaxed | normal | snappy
+    # Set only for captions-only videos (subtitles.py): hinglish | hindi | english.
+    language: str | None = None

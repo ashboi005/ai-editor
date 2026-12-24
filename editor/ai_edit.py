@@ -18,7 +18,7 @@ from editor.clean import split_phrases
 from editor.config import settings
 from editor.edits import FRAMES, EditError, _load
 from editor.job import Job
-from editor.models import CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, EditPlan, Role
+from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, EditPlan, Role
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
@@ -98,6 +98,33 @@ Write all caption and hook text in Roman letters, never Devanagari.
 Fields that don't apply to an op: ids = [], text = "", target = "".
 Keep edits minimal and precise; never touch things the user didn't ask about.
 reply: one short sentence telling the user what you changed (same language style they used)."""
+
+
+# A finished video that only gets captions (subtitles.py): nothing but the captions can change.
+CAPTION_OPS = ("cut", "restore", "caption", "caption_style", "unsupported")
+CAPTION_SYSTEM = """You are the caption assistant for a finished video. Only its captions can change, never the video, its sound or its timing. The user asks for a change in English or Hinglish; you answer ONLY with operations from this list.
+
+- caption: change how ONE word appears. ids = [word id], text = the new text. To fix a word everywhere, return one op per place it occurs. To change a whole line, change its words one by one; an op may hold several words if the new line is longer, and "cut" hides words it no longer needs.
+- cut: hide the captions of these words (the sound stays). ids = word ids.
+- restore: show hidden captions again. ids = word ids.
+- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size> <place>", leave out what shouldn't change. styles: highlight = a few words, the spoken one coloured | plain = a few words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. place: top | middle | bottom | usual. Example: "single #FFFFFF l bottom".
+- unsupported: anything else (cutting the video, zooms, images, music, changing the language of all captions: that one is the "Captions in" menu on the page). text = short explanation.
+
+Transcript lines are: id<TAB>t=<seconds or HIDDEN><TAB>caption text. "this" or "here" means the selected words if there are any, else what plays at the playhead.
+{script}
+Fields that don't apply to an op: ids = [], text = "", target = "".
+Never touch captions the user didn't ask about.
+reply: one short sentence telling the user what you changed (same language style they used)."""
+CAPTION_SCRIPT = {"hinglish": "Write Hindi words in Roman letters, never Devanagari.", "english": "The captions are in English.",
+                  "hindi": "Write Hindi words in Hindi script (Devanagari) and English words in English letters."}
+
+
+def _caption_context(job: Job, plan: EditPlan) -> str:
+    _, words = _load(job)
+    placed = {p.word.id: p for p in place_words(words, plan.ranges)}
+    rows = "\n".join(f"{w.id}\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'HIDDEN'}\t{w.shown}" for w in words)
+    look = plan.look
+    return f"Captions: {look.style} {look.color} {look.size} {look.place or 'usual'}\n\nTranscript:\n{rows}"
 
 
 def _context(job: Job) -> str:
@@ -213,6 +240,8 @@ def _look(text: str) -> dict:
             out["color"] = part.upper()
         elif part.lower() in CAPTION_SIZES:
             out["size"] = part.lower()
+        elif part.lower() in CAPTION_PLACES or part.lower() == "usual":
+            out["place"] = part.lower().replace("usual", "")
     return out
 
 
@@ -344,13 +373,15 @@ def _request(job: Job, prompt: str, selected: list[int], playhead: float | None)
 def _ask(job: Job, request: str) -> tuple[dict, str]:
     """Antigravity on the user's sign-in (it also sees preview frames), else the API models."""
     c = settings().get("ai_box") or {}
-    context = f"{_context(job)}\n\n{request}"
+    now = job.load("plan.json", EditPlan)
+    system = CAPTION_SYSTEM.replace("{script}", CAPTION_SCRIPT[now.language]) if now.language else SYSTEM
+    context = f"{_caption_context(job, now) if now.language else _context(job)}\n\n{request}"
     if c.get("use_agy", True) and agy.exe():
         from editor import review  # late import: review builds on this module
         work = job.dir / "review" / "ask"
         frames = []
         video = latest_output(job, "preview")
-        if video is not None:
+        if video is not None and not now.language:
             plan = job.load("plan.json", EditPlan)
             _, shots = review.build_context(job)
             try:
@@ -365,16 +396,16 @@ def _ask(job: Job, request: str) -> tuple[dict, str]:
                 "context.md. Answer with the JSON object {ops, reply} using only the operations in instructions.md."
                 + (f"\nOnly if the request is about how something looks, open the preview frames it concerns:\n{listing}"
                    if listing else ""),
-                SYSTEM, context, SCHEMA, work, model=c.get("agy_model", "gemini-helium-high"),
+                system, context, SCHEMA, work, model=c.get("agy_model", "gemini-helium-high"),
                 timeout=int(c.get("agy_timeout", 240)))
             data["ops"] = [review._normalize_op(o) for o in data.get("ops", [])]
             return data, used
         except llm.LLMUnavailable as e:
             log.warning("Antigravity failed for the AI box, using the API models: %s", e)
-    return llm.complete_json(SYSTEM, context, SCHEMA, "edit_ops")
+    return llm.complete_json(system, context, SCHEMA, "edit_ops")
 
 
-def _what_changed(before: list, after: list) -> str:
+def _what_changed(before: list, after: list, captions_only: bool = False) -> str:
     """Plain summary of the words that went out and came back, straight from the data."""
     old = {w.id: w for w in before}
 
@@ -385,9 +416,9 @@ def _what_changed(before: list, after: list) -> str:
     back = [w for w in after if not w.cut and old[w.id].cut]
     bits = []
     if back:
-        bits.append(f"Brought back: “{quote(back)}”")
+        bits.append(f"{'Showing again' if captions_only else 'Brought back'}: “{quote(back)}”")
     if out:
-        bits.append(f"Cut: “{quote(out)}”")
+        bits.append(f"{'Hidden' if captions_only else 'Cut'}: “{quote(out)}”")
     return " · ".join(bits)
 
 
@@ -407,13 +438,19 @@ def ai_edit(job: Job, prompt: str, selected: list[int] = (), playhead: float | N
         media_ids={c.id for c in clips if c.role != Role.talk},
         still_ids={c.id for c in clips if c.role == Role.still},
         seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays})
+    if plan.language:
+        notes += ["This video only gets captions, so nothing else can change."] * any(o["op"] not in CAPTION_OPS for o in ops)
+        ops = [o for o in ops if o["op"] in CAPTION_OPS]
+    else:
+        for o in ops:
+            o.get("look", {}).pop("place", None)
     reply = str(data.get("reply", "")).strip()
     changed, did = False, ""
     if ops:
         before = len(history.entries(job))
         notes += apply_ops(job, ops, f"AI: {prompt[:60]}")
         changed = len(history.entries(job)) > before
-        did = _what_changed(words, _load(job)[1])
+        did = _what_changed(words, _load(job)[1], bool(plan.language))
         if did:
             notes.insert(0, did)
     elif not notes and not reply:

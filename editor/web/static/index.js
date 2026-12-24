@@ -20,27 +20,40 @@ function renderFiles() {
   $("#go").disabled = picked.length === 0;
 }
 
-// ---------------------------------------------------------------- one video, or clips from a long recording
-let mode = "one", clips = null, freeGb = Infinity;
+// ---------------------------------------------------------------- one video, clips from a long recording, or only captions
+const MODES = {
+  one: { drop: "Drop talking clips, screen recordings and screenshots here, or", go: "Upload & edit", accept: "video/*,image/*", api: "/api/jobs",
+         hint: 'Talking clips are joined in the order listed. Role "auto" detects speech.' },
+  clips: { drop: "Drop your long recording here, or", go: "Upload & find clips", accept: "video/*", api: "/api/sessions",
+           hint: "A video with sound, even hours long. Several parts of one session are fine too." },
+  captions: { drop: "Drop your finished video here, or", go: "Upload & add captions", accept: "video/*", api: "/api/captions",
+              hint: "One video, any shape or length. Nothing is cut, and picture size and sound stay the same." },
+};
+let mode = "one", clips = null, caps = null, freeGb = Infinity;
 function setMode(m) {
   mode = m;
   const on = m === "clips";
   document.querySelectorAll("[data-mode]").forEach(b => { b.classList.toggle("on", b.dataset.mode === m); b.setAttribute("aria-checked", b.dataset.mode === m); });
-  $("#droptext").textContent = on ? "Drop your long recording here, or" : "Drop talking clips, screen recordings and screenshots here, or";
-  $("#drophint").textContent = on ? "A video with sound, even hours long. Several parts of one session are fine too." : 'Talking clips are joined in the order listed. Role "auto" detects speech.';
-  $("#pick").accept = on ? "video/*" : "video/*,image/*";
-  $("#clipsform").hidden = !on; $("#usellmbox").hidden = on;
-  $("#go").textContent = on ? "Upload & find clips" : "Upload & edit";
+  const capOnly = m === "captions";
+  $("#droptext").textContent = MODES[m].drop;
+  $("#drophint").textContent = MODES[m].hint;
+  $("#pick").accept = MODES[m].accept; $("#pick").multiple = !capOnly;
+  $("#clipsform").hidden = !on; $("#usellmbox").hidden = m !== "one";
+  $("#captionsform").hidden = !capOnly; $("#briefbox").hidden = capOnly;
+  $("#go").textContent = MODES[m].go;
+  if (capOnly && !caps) caps = captionsForm($("#captionsform"), { language: localStorage.capLang || "hinglish", look: prefs?.brief.look || { style: "highlight", color: "#FFE100", size: "m" } });
   clips = clips || clipsForm($("#clipsform"));
   if (prefs) brief = briefForm($("#brief"), prefs, brief ? brief.value() : prefs.brief, on);
-  if (on) picked = picked.filter(p => !p.file.type.startsWith("image/"));
+  if (m !== "one") picked = picked.filter(p => !p.file.type.startsWith("image/"));
+  if (capOnly) picked = picked.slice(-1);
   renderFiles();
 }
 document.querySelector(".modes").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b && b.dataset.mode !== mode) setMode(b.dataset.mode); });
 
 function addFiles(list) {
   for (const f of list) {
-    if (mode === "clips" && f.type.startsWith("image/")) continue;
+    if (mode !== "one" && f.type.startsWith("image/")) continue;
+    if (mode === "captions") picked = [];     // one finished video at a time
     const isImg = f.type.startsWith("image/");
     picked.push({ file: f, role: isImg ? "still" : "auto", note: "" });
   }
@@ -79,7 +92,11 @@ $("#go").addEventListener("click", () => {
   picked.forEach(p => fd.append("files", p.file, p.file.name));
   if (mode === "clips") fd.append("meta", JSON.stringify({
     name: $("#name").value.trim(), request: { ...clips.value(), brief: brief ? brief.value() : {} } }));
-  else fd.append("meta", JSON.stringify({
+  else if (mode === "captions") {
+    const request = caps.value();
+    localStorage.capLang = request.language;
+    fd.append("meta", JSON.stringify({ name: $("#name").value.trim(), request }));
+  } else fd.append("meta", JSON.stringify({
     name: $("#name").value.trim(),
     use_llm: $("#usellm").checked,
     brief: brief ? brief.value() : null,
@@ -104,7 +121,7 @@ $("#go").addEventListener("click", () => {
     }
   };
   xhr.onerror = () => { label.textContent = "Upload failed (network)"; $("#go").disabled = false; };
-  xhr.open("POST", mode === "clips" ? "/api/sessions" : "/api/jobs");
+  xhr.open("POST", MODES[mode].api);
   xhr.send(fd);
 });
 
@@ -156,7 +173,7 @@ async function loadJobs() {
   try { jobs = await api("/api/jobs"); } catch (e) { $("#jobs").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   $("#jobs").innerHTML = jobs.length ? jobs.map(j => {
     const st = j.status.state;
-    const sub = j.session != null ? `long recording · ${j.session} topic${j.session === 1 ? "" : "s"}` : j.plan ? `${fmtTime(j.plan.duration)} · ${j.clips} file${j.clips === 1 ? "" : "s"}` : (j.status.message || "");
+    const sub = j.session != null ? `long recording · ${j.session} topic${j.session === 1 ? "" : "s"}` : j.captions && j.plan ? `${fmtTime(j.plan.duration)} · captions only` : j.plan ? `${fmtTime(j.plan.duration)} · ${j.clips} file${j.clips === 1 ? "" : "s"}` : (j.status.message || "");
     return `<a class="job" href="/job/${esc(j.id)}">
       <span><div class="jname">${esc(j.id)}</div><div class="jsub">${esc(sub)}</div></span>
       <span class="muted">${j.final ? "final ✓" : ""}</span>

@@ -16,6 +16,7 @@ from editor import agy, llm
 from editor.clean import norm
 from editor.config import read_list, settings
 from editor.models import Word
+from editor.roman import romanize
 
 log = logging.getLogger(__name__)
 
@@ -87,8 +88,9 @@ def _ask(user: str, workdir: Path | None) -> tuple[dict, str]:
 def known_names(words: list[Word], names: dict[str, str]) -> None:
     """Names the user confirmed once are always written right ({misheard: right})."""
     for w in words:
-        if norm(w.text) in names:
-            w.display = names[norm(w.text)]
+        heard = norm(romanize(w.text))
+        if heard in names:
+            w.display = names[heard]
 
 
 def polish(words: list[Word], workdir: Path | None = None, topic: str = "",
@@ -149,15 +151,16 @@ def aligned_displays(words: list[Word], items: list[dict]) -> dict[int, str]:
         if wid not in idx or not text:
             continue
         i = idx[wid]
-        own = words[i].text
-        if changes_number(own, text):
+        # Compared by sound: Hindi script (captions-only mode) goes through its Roman spelling.
+        own, new = romanize(words[i].text), romanize(text)
+        if changes_number(own, new):
             rejected += 1
             continue
         if not re.search(r"[A-Za-z0-9]", own):
-            out[wid] = text  # Devanagari etc.: transliteration can't be compared by spelling
+            out[wid] = text  # another script: can't be compared by spelling
             continue
-        s_own = max(_sim(own, text), fuzz.partial_ratio(norm(text), norm(own)) if len(norm(text)) >= 3 else 0)
-        s_near = max((_sim(words[j].text, text) for j in range(max(0, i - 3), min(len(words), i + 4))
+        s_own = max(_sim(own, new), fuzz.partial_ratio(norm(new), norm(own)) if len(norm(new)) >= 3 else 0)
+        s_near = max((_sim(romanize(words[j].text), new) for j in range(max(0, i - 3), min(len(words), i + 4))
                       if j != i), default=0.0)
         if s_near > s_own + 15 and s_own < 60:
             rejected += 1

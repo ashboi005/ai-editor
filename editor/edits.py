@@ -16,9 +16,8 @@ from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
 from editor.job import Job
-from editor.models import CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.pipeline import latest_output, load_assets, plan_from_words
-from editor.roman import romanize
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
 
@@ -88,19 +87,25 @@ def edit_plan(job: Job, label: str, fn: Callable[[EditPlan], None]) -> EditPlan:
 
 
 def set_look(job: Job, *, style: str | None = None, color: str | None = None, size: str | None = None,
-             label: str = "Caption style") -> EditPlan:
+             place: str | None = None, label: str = "Caption style") -> EditPlan:
     if style is not None and style not in CAPTION_STYLES:
         raise EditError(f"Unknown caption style '{style}' (use {', '.join(CAPTION_STYLES)})")
     if color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         raise EditError("Caption colour must look like #FFE100.")
     if size is not None and size not in CAPTION_SIZES:
         raise EditError("Caption size must be s, m or l.")
+    if place is not None and place not in CAPTION_PLACES:
+        raise EditError("Captions can be at the top, middle or bottom, or in the usual place.")
 
     def fn(plan: EditPlan) -> None:
         new = plan.look.model_copy(update={k: v for k, v in (("style", style), ("color", color), ("size", size)) if v})
         # Yellow marks the spoken word; where all the text gets the colour, white is the sensible start.
         if color is None and style and style != plan.look.style and new.color.upper() in ("#FFE100", "#FFFFFF"):
             new.color = "#FFFFFF" if style in ("plain", "single") else "#FFE100"
+        if place is not None:
+            if not plan.language:
+                raise EditError("Only captions-only videos can move their captions.")
+            new.place = place
         plan.look = new
     return edit_plan(job, label, fn)
 
@@ -479,21 +484,22 @@ def ui_state(job: Job) -> dict:
     if job.has("clips.json"):
         clips = job.load("clips.json", list[Clip])
         out["clips"] = [{"id": c.id, "name": Path(c.src).name, "role": c.role.value,
-                         "frame": c.frame, "landscape": c.landscape, "duration": round(c.duration, 2),
+                         "frame": c.frame, "landscape": c.landscape, "w": c.width, "h": c.height, "duration": round(c.duration, 2),
                          "note": c.note, "sync_to": c.sync_to, "sync_offset": c.sync_offset} for c in clips]
     if job.has("words.json") and job.has("plan.json"):
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)
         placed = {p.word.id: p for p in place_words(words, plan.ranges)}
-        out["words"] = [{"id": w.id, "clip": w.clip, "text": romanize(w.text),
-                         "display": romanize(w.display) if w.display else w.display,
+        out["words"] = [{"id": w.id, "clip": w.clip, "text": w.letters(w.text),
+                         "display": w.letters(w.display) if w.display else w.display,
                          "cut": w.cut, "reason": w.reason, "why": w.why,
                          "t": round(placed[w.id].start, 3) if w.id in placed else None,
                          "te": round(placed[w.id].end, 3) if w.id in placed else None}
                         for w in words]
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text,
-                       "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace}
+                       "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace,
+                       "language": plan.language}
         out["segments"] = [s.model_dump() for s in plan.segments]
         amap = load_assets(job)
 

@@ -168,20 +168,34 @@ $("#suggest").addEventListener("click", async e => {
   catch (e) { $("#brief").innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
 })();
 
+let jobTimer = null;
 async function loadJobs() {
+  clearTimeout(jobTimer);
   let jobs = [];
   try { jobs = await api("/api/jobs"); } catch (e) { $("#jobs").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   $("#jobs").innerHTML = jobs.length ? jobs.map(j => {
     const st = j.status.state;
     const sub = j.session != null ? `long recording · ${j.session} topic${j.session === 1 ? "" : "s"}` : j.captions && j.plan ? `${fmtTime(j.plan.duration)} · captions only` : j.plan ? `${fmtTime(j.plan.duration)} · ${j.clips} file${j.clips === 1 ? "" : "s"}` : (j.status.message || "");
-    return `<a class="job" href="/job/${esc(j.id)}">
+    const working = st === "processing" || st === "rendering";
+    return `<div class="jobrow"><a class="job" href="/job/${esc(j.id)}">
       <span><div class="jname">${esc(j.id)}</div><div class="jsub">${esc(sub)}</div></span>
       <span class="muted">${j.final ? "final ✓" : ""}</span>
       <span class="muted">${j.mb} MB</span>
-      <span class="pill ${esc(st)}">${j.status.awaiting && st === "ready" ? "check the cut" : esc(st)}</span></a>`;
+      <span class="pill ${esc(st)}">${j.status.awaiting && st === "ready" ? "check the cut" : esc(st)}</span></a>
+      <button class="danger" data-deljob="${esc(j.id)}" data-mb="${j.mb}" data-kind="${j.session != null ? "session" : j.final ? "final" : ""}" ${working ? "disabled" : ""}
+        title="${working ? "It's being worked on right now" : "Delete this video and all its files"}" aria-label="Delete ${esc(j.id)}">Delete</button></div>`;
   }).join("") : `<div class="empty">No videos yet. Drop your first take above.</div>`;
-  if (jobs.some(j => BUSY.has(j.status.state))) setTimeout(loadJobs, 3000);
+  if (jobs.some(j => BUSY.has(j.status.state))) jobTimer = setTimeout(loadJobs, 3000);
 }
+$("#jobs").addEventListener("click", async e => {
+  const b = e.target.closest("[data-deljob]"); if (!b) return;
+  const { deljob: id, mb, kind } = b.dataset;
+  const note = kind === "session" ? "\n\nClips you already made from it stay." : kind === "final" ? "\n\nThe finished video goes too, so download it first if you still need it." : "";
+  if (!confirm(`Delete "${id}" and all its files (${mb} MB)? This can't be undone.${note}`)) return;
+  clearTimeout(jobTimer); b.disabled = true; b.textContent = "Deleting…";
+  try { await api(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
+  loadJobs(); showDisk();
+});
 
 (async () => {
   const info = await showDisk();

@@ -109,7 +109,8 @@ In translated lines the words share the line's time, so the highlighted word is 
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
 - **Render final** gives the 1080×1920 MP4.
 - **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked.
-- **Delete media** after uploading. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
+- **Delete** next to a video on the home page removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
+- **Delete media** on a video's page only removes the big files and keeps the edit history. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
 
 **Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts.
 

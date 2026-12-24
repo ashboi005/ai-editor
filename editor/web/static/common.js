@@ -31,6 +31,11 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// Windows can't delete a file this page is still playing.
+function closeMedia() {
+  document.querySelectorAll("video, audio").forEach(m => { m.pause(); m.removeAttribute("src"); m.load(); });
+}
+
 async function showDisk() {
   try {
     const info = await api("/api/info");

@@ -667,13 +667,15 @@ document.addEventListener("click", e => {
 $("#srt").onclick = () => { location.href = `/api/jobs/${encodeURIComponent(JOB)}/download/srt`; };
 $("#cleanup").onclick = async () => {
   if (!confirm("Delete all videos for this job (proxies, previews, final)? The small edit files are kept. This can't be undone.")) return;
+  closeMedia();
   try {
     const r = await api(`/api/jobs/${encodeURIComponent(JOB)}/cleanup`, { json: {} });
     log("note", `Freed ${r.freed_mb} MB.`); load();
   } catch (e) { showBanner(e.message, true); }
 };
 $("#del").onclick = async () => {
-  if (!confirm("Delete this whole job, including its edit history? This can't be undone.")) return;
+  if (!confirm("Delete this video and all its files, including the finished video and the edit history? This can't be undone.")) return;
+  closeMedia();
   try { await api(`/api/jobs/${encodeURIComponent(JOB)}`, { method: "DELETE" }); location.href = "/"; }
   catch (e) { showBanner(e.message, true); }
 };

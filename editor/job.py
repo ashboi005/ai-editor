@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -31,7 +32,8 @@ def jobs_root() -> Path:
 class Job:
     def __init__(self, directory: Path):
         self.dir = directory
-        self.media_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):    # being deleted: must not come back as an empty folder
+            self.media_dir.mkdir(exist_ok=True)
 
     @classmethod
     def create(cls, name: str | None = None) -> "Job":
@@ -42,6 +44,7 @@ class Job:
         jid, n = base, 2
         while (root / jid).exists():
             jid, n = f"{base}-{n}", n + 1
+        (root / jid).mkdir()
         return cls(root / jid)
 
     @classmethod

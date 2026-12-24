@@ -108,6 +108,7 @@ def test_export_carries_the_music_at_the_right_level(lib, tmp_path):
     from editor.export import build_xml
     from editor.job import Job
     from editor.models import Clip, EditPlan, Range, Role
+    (tmp_path / "job").mkdir()
     job = Job(tmp_path / "job")
     job.save("loudness.json", {"c1": [-26] * 1000})
     clips = [Clip(id="c1", src="a.mp4", media="media/a.mp4", role=Role.talk, duration=10, width=1080, height=1920)]

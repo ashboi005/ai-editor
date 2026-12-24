@@ -398,12 +398,15 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def list_jobs():
         out = []
         for job in Job.all():
-            s = edits.ui_state(job)
+            try:
+                s, mb = edits.ui_state(job), folder_mb(job.dir)
+            except FileNotFoundError:       # being deleted right now
+                continue
             out.append({"id": job.id, "status": s["status"], "plan": s.get("plan"),
                         "clips": len(s.get("clips", [])), "final": "final" in s,
                         "session": len(sessions.load(job).topics) if sessions.is_session(job) else None,
                         "captions": subtitles.is_captions(job),
-                        "preview": s.get("preview", {}).get("url"), "mb": folder_mb(job.dir)})
+                        "preview": s.get("preview", {}).get("url"), "mb": mb})
         return out
 
     @app.post("/api/jobs")
@@ -749,6 +752,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         if job.status().get("state") in ("queued", "processing", "rendering"):
             raise HTTPException(409, "Job is busy")
         freed = purge.clear_media(job, "Media deleted after upload")
+        if purge.folder_bytes(job):
+            raise HTTPException(409, "Some files are still open, so not everything was deleted. Close the video in other tabs, then try again.")
         return {"freed_mb": round(freed / 1e6, 1)}
 
     @app.post("/api/jobs/{job_id}/redo")
@@ -777,11 +782,15 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str):
+        """The whole video: media, renders and edit history. Clips made from a long recording stay."""
         job = get_job(job_id)
         if job.status().get("state") in ("processing", "rendering"):
-            raise HTTPException(409, "Job is busy")
-        shutil.rmtree(job.dir, ignore_errors=True)
-        return {"deleted": job_id}
+            raise HTTPException(409, "It's being worked on right now. Delete it when that's done.")
+        try:
+            freed = purge.delete(job, worker)
+        except purge.InUse as e:
+            raise HTTPException(409, str(e))
+        return {"deleted": job_id, "freed_mb": round(freed / 1e6, 1)}
 
     return app
 

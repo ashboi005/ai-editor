@@ -82,6 +82,7 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #3d6fb6; border-c
 .warn { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #2b2412; color: #f3d58a; font-size: 13px; }
 .jobs { display: grid; gap: 8px; }
 .job { display: grid; grid-template-columns: 1fr auto auto auto; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; color: var(--text); }
+.jobrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .job:hover { border-color: #3a4150; }
 .job .jname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job .jsub { color: var(--muted); font-size: 12px; }
@@ -288,7 +289,7 @@ body.tl #tl { flex: 1; min-height: 0; display: grid; gap: 10px 12px; padding: 12
 .tlbar { grid-area: bar; display: flex; gap: 8px; align-items: center; min-width: 0; } .tlbar .keys { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 8px; }
 #tlplay { min-width: 44px; justify-content: center; } #tltime { font-variant-numeric: tabular-nums; min-width: 108px; } #tlzoom { width: 130px; }
 .tlnames { grid-area: time; width: 62px; display: grid; grid-template-rows: 22px 32px 42px 30px 74px 26px; gap: 4px; font-size: 11px; color: var(--muted); align-content: start; } .tlnames span { align-self: center; }
-#tracks { grid-area: time; margin-left: 66px; overflow-x: auto; overflow-y: hidden; background: #12151b; border: 1px solid var(--line); border-radius: 8px; user-select: none; -webkit-user-select: none; }
+#tl #tracks { grid-area: time; margin-left: 66px; overflow-x: auto; overflow-y: hidden; background: #12151b; border: 1px solid var(--line); border-radius: 8px; user-select: none; -webkit-user-select: none; }
 #tlin { position: relative; display: grid; grid-template-rows: 22px 32px 42px 30px 74px 26px; gap: 4px; min-width: 100%; padding-bottom: 6px; }
 #lruler { position: relative; cursor: ew-resize; background: #171b23; touch-action: none; } #lruler span { position: absolute; top: 3px; padding-left: 4px; font-size: 11px; color: var(--muted); border-left: 1px solid #39404e; pointer-events: none; }
 .lane { position: relative; background: #161a21; }
@@ -314,5 +315,6 @@ body.tl #tl { flex: 1; min-height: 0; display: grid; gap: 10px 12px; padding: 12
   body.tl #tl { grid-template: "view" auto "bar" auto "time" auto "side" auto "ai" auto / minmax(0, 1fr); padding: 10px; }
   .tlview { width: min(100%, calc(46dvh * 9 / 16)); height: auto; margin: 0 auto; } .tlbar { flex-wrap: wrap; }
   .tlai .panel { height: auto; } .tlai .log { max-height: 40dvh; flex: none; }
-  .tlnames { display: none; } #tracks { margin-left: 0; } .h { width: min(16px, 40%); }
+  .tlnames { display: none; } #tl #tracks { margin-left: 0; } .h { width: min(16px, 40%); }
 }
+@media (max-width: 640px) { label.check { white-space: normal; } .track { grid-template-columns: minmax(0, 1fr) 90px; } .track .tname, .track .tenergy { min-width: 0; } }

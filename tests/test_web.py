@@ -171,3 +171,11 @@ def test_music_library_api(client, media):
     bad = client.post("/api/music/upload", files=[("files", ("x.exe", b"MZ", "application/octet-stream"))])
     assert bad.status_code == 400
     assert client.get("/music/My_Song.mp3").status_code == 200
+
+
+def test_without_tailscale_the_editor_starts_at_once_on_this_pc(monkeypatch):
+    from editor.web import app
+    monkeypatch.setattr(app.shutil, "which", lambda name: None)
+    monkeypatch.setattr(app.time, "sleep", lambda s: pytest.fail("waited for a Tailscale that isn't installed"))
+    assert app.resolve_host("auto") == "127.0.0.1"
+    assert app.resolve_host("0.0.0.0") == "0.0.0.0"

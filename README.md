@@ -12,15 +12,30 @@ See [PLAN.md](PLAN.md) for the design.
 
 **Status:** built and used on real recordings. The tests use synthetic clips and mocked APIs.
 
-## Setup
+## Setup (Windows)
 
-```powershell
-uv sync
-copy .env.example .env   # then paste your keys (see comments inside)
-uv run python -m editor check
-```
+1. Get the code. Either of these works:
+   - On GitHub press **Code → Download ZIP**, then right-click the file → **Extract All**, for example to `C:\ShortsEditor`.
+   - Or with Git: `git clone https://github.com/ashboi005/ai-editor.git C:\ShortsEditor`
+2. Double-click **Setup.cmd** in that folder. If Windows shows a blue warning, choose **More info → Run anyway**.
+3. Answer its questions. It installs FFmpeg, Python and the packages, and opens the page for each API key: copy the key there, go back and press Enter. It can also install Google's Antigravity and puts **Shorts Editor** on the desktop.
+4. Double-click **Shorts Editor** on the desktop. Keep its black window open while you work.
 
-Optional, and recommended for the AI review: install the Antigravity CLI and sign in once with `agy`. The review, visual plan, image picks and Ask AI box then run on your Google sign-in (Gemini Helium High) instead of the API keys. `agy usage` shows your quota.
+Running Setup.cmd again is safe: it keeps saved keys and only does what's missing. Avoid folders that OneDrive syncs.
+
+| Key | Needed? | What for |
+|---|---|---|
+| [Deepgram](https://console.deepgram.com/) | yes | speech to text |
+| [Groq](https://console.groq.com/keys) | yes | captions, backup for speech to text |
+| [Gemini](https://aistudio.google.com/apikey) | recommended | backup AI, checks the edit |
+| [Exa](https://dashboard.exa.ai/api-keys) | recommended | photos for pop-up images |
+| Antigravity (Google sign-in, no key) | recommended | the smart part: what to cut, images, zooms, review |
+
+Everyone should use their own keys: they are free to start, and the limits are per account. Keys are saved in `.env`, which Git ignores.
+
+**Update:** with Git, run `git pull`, then Setup.cmd again. With the ZIP, extract the new one over the old folder, then run Setup.cmd again; keys, videos and music stay.
+
+By hand: `uv sync`, `copy .env.example .env`, paste the keys, `uv run python -m editor check`.
 
 ## Web app (review from your Mac)
 
@@ -30,7 +45,7 @@ Double-click **Start Shorts Editor.cmd** (or its desktop shortcut). It starts th
 uv run python -m editor serve
 ```
 
-By default it binds to the Predator's **Tailscale IP** (it waits up to a minute for Tailscale), so only your Tailscale devices can reach it. Open `http://<that-ip>:8000` on the Mac. Allow Python through the Windows firewall for private networks if asked.
+Without Tailscale the editor is only reachable on the PC itself. With it, it binds to the PC's **Tailscale IP** (it waits up to a minute for Tailscale), so only your Tailscale devices can reach it. Open `http://<that-ip>:8000` on the Mac. Allow Python through the Windows firewall for private networks if asked.
 
 **Home page:** choose what to make, then add files.
 

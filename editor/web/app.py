@@ -731,6 +731,8 @@ def resolve_host(host: str, wait_s: float = 60) -> str:
     wait for it a little before falling back to localhost-only."""
     if host != "auto":
         return host
+    if not shutil.which("tailscale"):       # only used on this PC
+        return "127.0.0.1"
     deadline = time.time() + wait_s
     while True:
         ip = tailscale_ip()

@@ -7,7 +7,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from editor import agy, cuts, director, history, llm, loudness, music, polish, ff
+from editor import agy, cuts, director, faces, history, llm, loudness, music, polish, ff
 from editor import brief as briefs
 from editor import captions as cap
 from editor import plan as visual
@@ -213,6 +213,7 @@ def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> 
     keep_together: list[list[int]] = []
     llm_used, directed = None, {}
     if use_llm and (llm.available() or agy.exe()):
+        faces.prepare(job, [c for c in clips if c.role == Role.talk and c.media])
         job.set_status("processing", "direct", "AI is reading the whole recording and choosing what stays")
         try:
             directed = director.direct(job, clips, words, brief, loud)

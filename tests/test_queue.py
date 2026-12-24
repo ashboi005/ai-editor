@@ -62,19 +62,38 @@ def test_a_failing_video_does_not_stop_the_others(jobs):
     assert done.wait(5) and jobs[0].status()["state"] == "error"
 
 
-def test_renders_take_turns_and_say_so(jobs):
+def together(monkeypatch, free_mb, settle=0.0, n=4, **kw):
+    """How many of n renders ran at the same moment, and what the waiting ones said."""
+    monkeypatch.setattr(ff, "SETTLE_S", settle)
+    monkeypatch.setattr(ff, "free_memory_mb", lambda: free_mb)
     inside, most, said = [], [], []
 
     def heavy(i):
-        with ff.heavy(lambda: said.append("wait"), lambda: said.append("go")):
+        with ff.heavy(lambda: said.append("wait"), lambda: said.append("go"), **kw):
             inside.append(i)
             most.append(len(inside))
-            time.sleep(.05)
+            time.sleep(.1)
             inside.remove(i)
-    ts = [threading.Thread(target=heavy, args=(i,)) for i in range(4)]
+    ts = [threading.Thread(target=heavy, args=(i,)) for i in range(n)]
     [t.start() for t in ts]
     [t.join() for t in ts]
-    assert max(most) == 1 and said.count("wait") == said.count("go") == 3
+    assert said.count("wait") == said.count("go") and not ff._running
+    return max(most), said.count("wait")
+
+
+def test_two_renders_at_once_and_the_others_say_they_wait(monkeypatch):
+    assert together(monkeypatch, 8000) == (2, 2)
+
+
+def test_one_render_at_a_time_when_memory_is_short(monkeypatch):
+    assert together(monkeypatch, 2000) == (1, 3)
+    assert together(monkeypatch, 2000, light=True)[0] == 2      # a conversion needs less
+    assert together(monkeypatch, 8000, settle=5)[0] == 1        # the first is still taking its memory
+    assert together(monkeypatch, 8000, settle=5, light=True)[0] == 2
+
+
+def test_free_memory_is_measured():
+    assert ff.free_memory_mb() > 50
 
 
 def test_same_name_at_the_same_moment(tmp_path, monkeypatch):
@@ -209,6 +228,7 @@ def test_waiting_render_shows_why(client, monkeypatch):  # noqa: F811
     job.save("words.json", [])
     (job.dir / "plan.json").write_text(json.dumps({"ranges": [{"clip": "c1", "start": 0, "end": 1}]}))
     t = threading.Thread(target=pipeline.render_job, args=(job,))
+    monkeypatch.setattr(ff, "free_memory_mb", lambda: 0)
     with ff.heavy():
         t.start()
         wait_for(lambda: said)
@@ -253,17 +273,18 @@ def test_restart_with_the_real_worker(session, monkeypatch):  # noqa: F811
         wait_for(lambda: len(edited) == 8 and session.status()["state"] == "ready")
 
 
-def test_ai_sessions_are_limited_but_a_person_never_waits(tmp_path, monkeypatch):
+def test_ai_sessions_are_limited_and_a_person_goes_first(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from editor import agy
-    running, most, hold = [], [], threading.Event()
+    running, most, hold = [], [], threading.Semaphore(0)
+    order = []
 
     def run(args, cwd, **k):
         running.append(cwd)
+        order.append(cwd.name)
         most.append(len(running))
-        if cwd.name != "me":
-            hold.wait(10)
+        hold.acquire(timeout=10)
         running.remove(cwd)
         return SimpleNamespace(returncode=0, stdout='{"a": 1}', stderr="")
     monkeypatch.setattr(agy, "exe", lambda: "agy")
@@ -272,12 +293,15 @@ def test_ai_sessions_are_limited_but_a_person_never_waits(tmp_path, monkeypatch)
 
     def ask(name, **k):
         return agy.ask("p", "i", "c", {"required": ["a"]}, tmp_path / name, model="", timeout=5, **k)
-    ts = [threading.Thread(target=ask, args=(f"v{i}",)) for i in range(5)]
+    ts = [threading.Thread(target=ask, args=(f"v{i}",)) for i in range(8)]
     [t.start() for t in ts]
-    wait_for(lambda: len(running) == 3)
-    time.sleep(.1)
-    assert max(most) == 3
-    assert ask("me", urgent=True)[0] == {"a": 1}            # the AI box, while all sessions are taken
-    hold.set()
+    wait_for(lambda: len(running) == 5)
+    ts.append(threading.Thread(target=ask, args=("me",), kwargs={"urgent": True}))      # the AI box, all taken
+    ts[-1].start()
+    wait_for(lambda: agy._slots().urgent)
+    hold.release()
+    wait_for(lambda: len(order) == 6)
+    assert order[5] == "me"
+    hold.release(20)
     [t.join(10) for t in ts]
-    assert len(most) == 6 and not running
+    assert max(most) == 5 and len(order) == 9 and not running

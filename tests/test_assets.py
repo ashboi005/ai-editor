@@ -291,3 +291,42 @@ def test_white_logos_stay_visible_on_the_white_card(tmp_path):
     white.save(tmp_path / "w.png")
     card = Image.open(cards.make_card(tmp_path / "w.png", tmp_path / "c.png", "logo"))
     assert card.getpixel((card.width // 2, card.height // 2 - 5))[0] < 40
+
+
+def test_cards_are_searched_and_judged_side_by_side(job, monkeypatch):
+    """Ten cards at once: nobody's images get lost or share an id, and one failing group keeps its search order."""
+    import threading
+
+    from editor import picker
+    seen, both, lock = [], threading.Barrier(3, timeout=10), threading.Lock()
+
+    def ask(job, cards, quick):
+        both.wait()                                 # all three groups are being judged at the same moment
+        with lock:
+            seen.append([c.overlay.id for c in cards])
+        if cards[0].overlay.id == "o5":
+            raise RuntimeError("no answer")
+        return {"cards": [{"id": c.overlay.id, "best": [2], "bad": [1], "search": ""} for c in cards]}
+    monkeypatch.setattr(picker, "_ask", ask)
+    p = EditPlan(ranges=[], overlays=[Overlay(id=f"o{i}", at_word=i, until_word=i, kind="photo", query=f"PS6 leak {i}")
+                                      for i in range(1, 11)])
+    plan.resolve_assets(job, [], p)
+    items = {a.id: a for a in assets.load(job)}
+    assert sorted(map(len, seen)) == [2, 4, 4]
+    assert len(items) == 20 and all((job.dir / a.path).exists() for a in items.values())
+    assert len({a.path for a in items.values()}) == 20
+    for ov in p.overlays:
+        assert items[ov.asset].overlay == ov.id
+        assert items[ov.asset].source == ("exa" if ov.id in ("o5", "o6", "o7", "o8") else "pexels")
+
+
+def test_exa_is_asked_again_when_it_is_too_busy(job, monkeypatch):
+    left, naps = [429, 429, 200], []
+    monkeypatch.setattr(assets.time, "sleep", naps.append)
+
+    def busy(req):
+        if "exa.ai" in req.url.host and (code := left.pop(0)) != 200:
+            return httpx.Response(code)
+        return handler(req)
+    with httpx.Client(transport=httpx.MockTransport(busy)) as http:
+        assert assets.search_exa("PS6 leak", http) and naps == [1, 3]

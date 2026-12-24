@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
 from statistics import median
 
 from editor.job import Job
@@ -49,7 +50,26 @@ def detect(path, width: int, height: int) -> list[tuple[float, Box]]:
     return [a for a in hits if any(a is not b and abs(a[0] - b[0]) <= NEAR_S for b in hits)]
 
 
+_locks: dict[str, threading.Lock] = {}
+
+
+def prepare(job: Job, clips: list[Clip]) -> None:
+    """Look for faces in the background while the AI works, so the render finds them ready."""
+    def work() -> None:
+        try:
+            for c in clips:
+                track(job, c)
+        except Exception as e:  # noqa: BLE001 - e.g. the video was deleted; a render looks again
+            log.info("Faces not prepared: %s", e)
+    threading.Thread(target=work, name="faces", daemon=True).start()
+
+
 def track(job: Job, clip: Clip) -> list[tuple[float, Box]]:
+    with _locks.setdefault(str(job.dir), threading.Lock()):     # whoever comes second gets the result
+        return _track(job, clip)
+
+
+def _track(job: Job, clip: Clip) -> list[tuple[float, Box]]:
     cache = job.load("faces.json", dict) if job.has("faces.json") else {}
     if clip.id not in cache:
         try:

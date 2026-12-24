@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,10 +34,33 @@ def exe() -> str | None:
     return str(default) if default.exists() else None
 
 
+class Slots:
+    """At most `size` sessions at once, over all videos. Urgent ones get the next free place."""
+
+    def __init__(self, size: int):
+        self.free, self.urgent, self.turn = size, 0, threading.Condition()
+
+    @contextmanager
+    def take(self, urgent: bool = False):
+        with self.turn:
+            self.urgent += urgent
+            try:
+                self.turn.wait_for(lambda: self.free and (urgent or not self.urgent))
+                self.free -= 1
+            finally:
+                self.urgent -= urgent
+                self.turn.notify_all()
+        try:
+            yield
+        finally:
+            with self.turn:
+                self.free += 1
+                self.turn.notify_all()
+
+
 @lru_cache(maxsize=1)
-def _slots() -> threading.BoundedSemaphore:
-    """Sessions running at once, over all videos."""
-    return threading.BoundedSemaphore(max(1, int(cfg().get("agy_sessions", 3))))
+def _slots() -> Slots:
+    return Slots(max(1, int(cfg().get("agy_sessions", 5))))
 
 
 def extract_json(text: str, schema: dict) -> dict:
@@ -70,7 +93,7 @@ def extract_json(text: str, schema: dict) -> dict:
 
 def ask(prompt: str, instructions: str, context: str, schema: dict, workdir: Path, *,
         model: str, timeout: int, urgent: bool = False) -> tuple[dict, str]:
-    """urgent: someone is waiting for the answer, so don't queue behind videos being processed.
+    """urgent: someone is waiting for the answer, so it goes before videos being processed.
     instructions.md, context.md and schema.json are written to workdir, where the CLI runs."""
     path = exe()
     if not path:
@@ -86,7 +109,7 @@ def ask(prompt: str, instructions: str, context: str, schema: dict, workdir: Pat
     if model:
         args += ["--model", model]
     try:
-        with nullcontext() if urgent else _slots():
+        with _slots().take(urgent):
             r = subprocess.run(args, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout + 30, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:

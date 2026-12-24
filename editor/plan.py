@@ -7,6 +7,8 @@ validated here; a deterministic fallback produces a sensible plan with no LLM at
 from __future__ import annotations
 
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from editor import agy, assets, llm, picker
@@ -329,50 +331,69 @@ def _search(job: Job, ov: Overlay, query: str | None = None) -> list[Asset]:
         return []
 
 
+CARDS_PER_LOOK = 4      # one sheet of images per AI session; the sessions run side by side
+
+
 def resolve_assets(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word] = ()) -> None:
-    """Download candidates for every overlay that has none yet (network) and pick by looking at them."""
+    """Download candidates for every overlay that has none yet (network) and pick by looking at them.
+    Nothing here depends on another card, so groups of cards are searched and judged side by side."""
     by_id = {c.id: c for c in clips}
-    found: dict[str, list[Asset]] = {}
-    for n, ov in enumerate(plan.overlays, start=1):
+    todo = []
+    for ov in plan.overlays:
         if ov.asset:
             continue
-        job.set_status("processing", "assets", f"Finding images: card {n} of {len(plan.overlays)}")
-        if ov.kind == "image":
-            c = by_id.get(ov.candidates[0] if ov.candidates else "")
-            if c is not None:
-                a = assets.from_clip(job, ov, c)
-                ov.candidates, ov.asset = [a.id], a.id
-            continue
-        found[ov.id] = _search(job, ov)
+        if ov.kind != "image":
+            todo.append(ov)
+        elif ov.candidates and (c := by_id.get(ov.candidates[0])) is not None:
+            a = assets.from_clip(job, ov, c)
+            ov.candidates, ov.asset = [a.id], a.id
+    if not todo:
+        return
+    lock, done = threading.Lock(), 0
+
+    def say(finished: int = 0) -> None:
+        nonlocal done
+        with lock:
+            done += finished
+            job.set_status("processing", "assets", f"Finding images and picking the best: {done} of {len(todo)} cards done "
+                                                   "(can take a minute or two)")
 
     def said(ov: Overlay) -> str:
         return " ".join(w.shown for w in words if not w.cut and ov.at_word - 8 <= w.id <= ov.until_word + 4)
 
-    mine = {ov.id: ov for ov in plan.overlays if ov.id in found}
+    def group(cards: list[Overlay]) -> None:
+        _find_and_pick(job, cards, said)
+        say(len(cards))
+    say()
+    groups = [todo[i:i + CARDS_PER_LOOK] for i in range(0, len(todo), CARDS_PER_LOOK)]
+    with ThreadPoolExecutor(5) as pool:
+        list(pool.map(group, groups))
+
+
+def _find_and_pick(job: Job, cards: list[Overlay], said) -> None:
     keep = settings().assets.per_overlay
-    todo = list(mine)
+    queries: dict[str, str | None] = {ov.id: None for ov in cards}      # None = the card's own query
+    found: dict[str, list[Asset]] = {}
     for last in (False, True):
-        if todo:
-            job.set_status("processing", "assets",
-                           f"AI is looking at {sum(len(found[i]) for i in todo)} images to pick the best "
-                           "(can take a minute or two)")
-        choices = picker.choose(job, [picker.Card(mine[i], found[i], said(mine[i])) for i in todo])
-        again = []
-        for i in todo:
-            ov, c = mine[i], choices.get(i)
+        with ThreadPoolExecutor(CARDS_PER_LOOK) as pool:
+            got = dict(zip(queries, pool.map(lambda ov: _search(job, ov, queries[ov.id]),
+                                             [ov for ov in cards if ov.id in queries])))
+        # A second search that brings nothing new leaves the card empty: what it had was wrong.
+        look = [ov for ov in cards if got.get(ov.id) or (ov.id in queries and not last)]
+        found |= {ov.id: got[ov.id] for ov in look}
+        choices = picker.choose(job, [picker.Card(ov, found[ov.id], said(ov)) for ov in look])
+        queries = {}
+        for ov in look:
+            c = choices.get(ov.id)
             if c is not None and not c.order:
                 # Nothing shows the right thing: one better search, else no image rather than a wrong one.
-                more = _search(job, ov, c.search) if c.search and not last else []
-                if more:
-                    found[i] = more
-                    again.append(i)
-                    continue
-                log.info("No fitting image for %r, card left empty", ov.query)
-                ov.candidates, ov.asset = [a.id for a in found[i]][:keep], None
+                log.info("No fitting image for %r", ov.query)
+                ov.candidates, ov.asset = [a.id for a in found[ov.id]][:keep], None
+                if c.search and not last:
+                    queries[ov.id] = c.search
                 continue
-            order = (c.order if c else found[i])[:keep]
+            order = (c.order if c else found[ov.id])[:keep]
             ov.candidates = [a.id for a in order]
             ov.asset = order[0].id if order else None
-        todo = again
-        if not todo:
+        if not queries:
             break

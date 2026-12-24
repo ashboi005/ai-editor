@@ -16,6 +16,8 @@ import io
 import logging
 import re
 import shutil
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +48,9 @@ AI_BRANDS = {
 }
 # What "AI" in general looks like when no brand is named.
 GENERIC_AI = "OpenAI, Claude, Gemini"
+
+
+_exa = threading.BoundedSemaphore(4)            # searches at the same moment, over all videos
 
 
 @dataclass
@@ -119,7 +124,12 @@ def search_exa(query: str, http: httpx.Client) -> list[Candidate]:
     a = settings().assets
     body = {"query": query, "numResults": a.exa_results, "type": a.exa_type,
             "contents": {"extras": {"imageLinks": 3}}}
-    r = http.post("https://api.exa.ai/search", json=body, headers={"x-api-key": key})
+    for wait in (1, 3, None):       # many cards search at once: slow down when asked to
+        with _exa:
+            r = http.post("https://api.exa.ai/search", json=body, headers={"x-api-key": key})
+        if r.status_code != 429 or wait is None:
+            break
+        time.sleep(wait)
     if r.status_code != 200:
         log.warning("Exa search failed %s: %s", r.status_code, r.text[:200])
         return []
@@ -215,9 +225,12 @@ def _downloaded(found: list[tuple[Candidate, Image.Image | None]], http: httpx.C
             yield from zip([c for c, _ in part], ex.map(lambda x: x[1] or download(x[0], http), part))
 
 
+def _has_alpha(img: Image.Image) -> bool:
+    return img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+
+
 def _save(img: Image.Image, dest_base: Path) -> Path:
-    has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
-    if has_alpha:
+    if _has_alpha(img):
         p = dest_base.with_suffix(".png")
         img.convert("RGBA").save(p, "PNG")
     else:
@@ -240,24 +253,44 @@ def _next_id(items: list[Asset]) -> str:
     return f"a{n}"
 
 
+_stores: dict[str, threading.RLock] = {}
+
+
+def _store(job: Job) -> threading.RLock:
+    """Held while images get their ids and go into assets.json: cards are searched side by side."""
+    return _stores.setdefault(str(job.dir), threading.RLock())
+
+
+def _add(job: Job, ov: Overlay, found: list[tuple[Image.Image, dict]]) -> list[Asset]:
+    new: list[Asset] = []
+    with _store(job):
+        items = load(job)
+        for img, about in found:
+            aid = _next_id(items + new)
+            path = _save(img, job.dir / "assets" / aid)
+            new.append(Asset(id=aid, overlay=ov.id, path=path.relative_to(job.dir).as_posix(),
+                             width=img.width, height=img.height, **about))
+        save(job, items + new)
+    return new
+
+
 def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = None) -> list[Asset]:
     """Search + download up to `keep` new candidates for an overlay. Returns the new assets."""
     keep = keep or settings().assets.per_overlay
     query = (query or ov.query).strip()
     if not query:
         return []
-    items = load(job)
     hashes = []
-    for a in items:
+    for a in load(job):
         if a.overlay == ov.id and (job.dir / a.path).exists():
             try:
                 hashes.append(ahash(Image.open(job.dir / a.path)))
             except OSError:
                 pass
     (job.dir / "assets").mkdir(exist_ok=True)
-    new: list[Asset] = []
+    new: list[tuple[Image.Image, dict]] = []
     if ov.kind == "logo" and len(logo_names(query)) > 1:
-        return _fetch_logo_group(job, ov, logo_names(query), items)
+        return _fetch_logo_group(job, ov, logo_names(query))
     with client() as http:
         found: list[tuple[Candidate, Image.Image | None]] = [
             (c, None) for c in search(ov.kind if ov.kind in ("logo", "photo") else "photo", query, http)]
@@ -275,16 +308,11 @@ def fetch(job: Job, ov: Overlay, query: str | None = None, keep: int | None = No
             if any(_hamming(hsh, h) <= 5 for h in hashes):
                 continue
             hashes.append(hsh)
-            aid = _next_id(items + new)
-            path = _save(img, job.dir / "assets" / aid)
-            new.append(Asset(id=aid, overlay=ov.id, source=c.source, url=c.url,
-                             path=path.relative_to(job.dir).as_posix(), width=img.width,
-                             height=img.height, kind=c.kind, title=c.title[:120], credit=c.credit[:160]))
-    save(job, items + new)
-    return new
+            new.append((img, dict(source=c.source, url=c.url, kind=c.kind, title=c.title[:120], credit=c.credit[:160])))
+    return _add(job, ov, new)
 
 
-def _fetch_logo_group(job: Job, ov: Overlay, names: list[str], items: list[Asset]) -> list[Asset]:
+def _fetch_logo_group(job: Job, ov: Overlay, names: list[str]) -> list[Asset]:
     """One card with all the logos, then each logo by itself as swap options."""
     found: list[tuple[str, Candidate, Image.Image]] = []
     with client() as http:
@@ -299,57 +327,45 @@ def _fetch_logo_group(job: Job, ov: Overlay, names: list[str], items: list[Asset
                 log.info("No clean logo for %r, leaving it out of the group", name)
     if not found:
         return []
-    new: list[Asset] = []
-
-    def add(img: Image.Image, **kw) -> None:
-        aid = _next_id(items + new)
-        path = _save(img, job.dir / "assets" / aid)
-        new.append(Asset(id=aid, overlay=ov.id, path=path.relative_to(job.dir).as_posix(),
-                         width=img.width, height=img.height, **kw))
+    new = [(img, dict(source=c.source, url=c.url, kind="logo", title=name, credit=c.credit)) for name, c, img in found]
     if len(found) > 1:
-        add(cards.logo_row([i for _, _, i in found]), source="logos", kind="logos",
-            title=" + ".join(n for n, _, _ in found), credit="LobeHub (MIT) / Simple Icons (CC0)")
-    for name, c, img in found:
-        add(img, source=c.source, url=c.url, kind="logo", title=name, credit=c.credit)
-    save(job, items + new)
-    return new
+        new.insert(0, (cards.logo_row([i for _, _, i in found]),
+                       dict(source="logos", kind="logos", title=" + ".join(n for n, _, _ in found),
+                            credit="LobeHub (MIT) / Simple Icons (CC0)")))
+    return _add(job, ov, new)
 
 
 def from_clip(job: Job, ov: Overlay, clip: Clip) -> Asset:
     """Use one of the user's screenshots as an overlay card."""
-    items = load(job)
-    for a in items:
-        if a.overlay == ov.id and a.source == "user" and a.url == clip.id:
-            return a
-    img = Image.open(job.dir / clip.media)
-    a = Asset(id=_next_id(items), overlay=ov.id, source="user", url=clip.id, path=clip.media,
-              width=img.width, height=img.height, kind="image", title=Path(clip.src).name)
-    save(job, items + [a])
-    return a
+    with _store(job):
+        items = load(job)
+        for a in items:
+            if a.overlay == ov.id and a.source == "user" and a.url == clip.id:
+                return a
+        img = Image.open(job.dir / clip.media)
+        a = Asset(id=_next_id(items), overlay=ov.id, source="user", url=clip.id, path=clip.media,
+                  width=img.width, height=img.height, kind="image", title=Path(clip.src).name)
+        save(job, items + [a])
+        return a
 
 
 def add_upload(job: Job, ov: Overlay, data: bytes, filename: str) -> Asset:
     img = Image.open(io.BytesIO(data))
     img.load()
-    items = load(job)
-    aid = _next_id(items)
     (job.dir / "assets").mkdir(exist_ok=True)
-    path = _save(img, job.dir / "assets" / aid)
-    a = Asset(id=aid, overlay=ov.id, source="upload", path=path.relative_to(job.dir).as_posix(),
-              width=img.width, height=img.height, kind="logo" if path.suffix == ".png" else "photo",
-              title=filename[:120])
-    save(job, items + [a])
-    return a
+    kind = "logo" if _has_alpha(img) else "photo"
+    return _add(job, ov, [(img, dict(source="upload", kind=kind, title=filename[:120]))])[0]
 
 
 def purge_unused(job: Job, overlays: list[Overlay]) -> None:
     """Drop asset files no overlay references any more (after removing overlays)."""
     live = {c for ov in overlays for c in ov.candidates} | {ov.asset for ov in overlays if ov.asset}
     keep = []
-    for a in load(job):
-        if a.id in live:
-            keep.append(a)
-        elif a.source != "user":
-            (job.dir / a.path).unlink(missing_ok=True)
-    save(job, keep)
+    with _store(job):
+        for a in load(job):
+            if a.id in live:
+                keep.append(a)
+            elif a.source != "user":
+                (job.dir / a.path).unlink(missing_ok=True)
+        save(job, keep)
     shutil.rmtree(job.dir / "cards", ignore_errors=True)

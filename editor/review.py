@@ -16,6 +16,7 @@ import logging
 import re
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -164,16 +165,18 @@ def frame_times(length: float, shots: list[tuple[float, str]], n_even: int, cap:
 def extract_frames(video: Path, times: list[tuple[float, str]], dest: Path, width: int) -> list[tuple[float, str, Path]]:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    out = []
-    for i, (t, why) in enumerate(times):
+
+    def grab(i: int, t: float, why: str) -> tuple[float, str, Path] | None:
         p = dest / f"f{i:02d}_{t:05.1f}s.jpg"
         try:
             ff.run(["-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
                     "-vf", f"scale={width}:-2", "-q:v", "4", str(p)])
-            out.append((t, why, p))
+            return t, why, p
         except ff.FFmpegError as e:
             log.warning("frame at %.1fs failed: %s", t, e)
-    return out
+            return None
+    with ThreadPoolExecutor(4) as pool:
+        return [x for x in pool.map(lambda a: grab(a[0], *a[1]), enumerate(times)) if x]
 
 
 # ---- backends ------------------------------------------------------------------------------

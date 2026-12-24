@@ -123,7 +123,7 @@ def _batches(ls: list[list[Word]], size: int) -> list[list[list[Word]]]:
 
 
 def _parallel(fn, items: list) -> list:
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(5) as pool:
         return list(pool.map(fn, items))
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from editor import ff, sync
@@ -56,7 +57,7 @@ def proxy(src: Path, dest: Path, clip: Clip, job: Job, start: float = 0.0, lengt
         args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2"]
         if length is not None:
             args += ["-af", "aresample=async=1:first_pts=0"]
-    with ff.heavy():
+    with ff.heavy(light=True):
         ff.run(args + ["-movflags", "+faststart", str(dest)])
     clip.media = dest.relative_to(job.dir).as_posix()
     # Re-probe the proxy: its duration is what all timestamps refer to.
@@ -77,8 +78,8 @@ def ingest(job: Job, files: list[Path], roles: dict[str, Role] | None = None,
            notes: dict[str, str] | None = None) -> list[Clip]:
     """Process uploads in the given order. `roles` / `notes` are keyed by file name."""
     roles, notes = roles or {}, notes or {}
-    clips: list[Clip] = []
-    for i, src in enumerate(files, start=1):
+
+    def one(i: int, src: Path) -> Clip:
         src = src.resolve()
         info = ff.probe(src)
         role, has_audio = classify(src, info)
@@ -96,17 +97,17 @@ def ingest(job: Job, files: list[Path], roles: dict[str, Role] | None = None,
             clip.media = dest.relative_to(job.dir).as_posix()
         else:
             proxy(src, job.media_dir / f"{cid}.mp4", clip, job)
-
-        clips.append(clip)
+        return clip
+    with ThreadPoolExecutor(4) as pool:     # the conversions themselves queue in ff.heavy()
+        clips = list(pool.map(one, range(1, len(files) + 1), files))
 
     # Same moment recorded twice (face cam + screen recording with the mic on): keep one as
     # the talking clip and show the other as b-roll in sync with it.
     for note in sync.link_duplicates(clips, job.dir, forced=set(roles)):
         log.info(note)
 
-    for clip in clips:
-        if clip.role == Role.talk:
-            speech_audio(job, clip)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda c: speech_audio(job, c), [c for c in clips if c.role == Role.talk]))
 
     if not any(c.role == Role.talk for c in clips):
         raise ValueError("No clip with speech found. Mark at least one clip as 'talk'.")

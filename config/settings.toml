@@ -145,7 +145,7 @@ enabled = true
 # Tried in order; unavailable ones are skipped. "agy" = Antigravity CLI (headless -p mode).
 backends = ["agy", "gemini", "text"]
 agy_command = "agy"
-agy_sessions = 3    # Antigravity sessions running at the same time, over all videos
+agy_sessions = 5    # Antigravity sessions running at the same time, over all videos
 # Uses your Antigravity sign-in (run `agy` once to log in; `agy usage` shows quota).
 # Helium = stronger, Hydrogen = lighter/faster. Suffix = effort: low|medium|high|xhigh.
 agy_model = "gemini-helium-high"
@@ -168,9 +168,13 @@ frame_width = 360
 # "auto" = this machine's Tailscale IP (falls back to 127.0.0.1). Use "0.0.0.0" to allow your LAN too.
 host = "auto"
 port = 8000
-# Videos being edited at the same time. More than agy_sessions on purpose: while one renders or
-# waits to render (renders take turns, one uses most of the PC), another can use the AI.
-parallel_videos = 5
+# Videos being edited at the same time: agy_sessions + parallel_renders, so that while some
+# render the others keep every AI session busy.
+parallel_videos = 7
+# Renders and conversions at the same time. A second one starts only while this much memory (MB)
+# is free, because a PC that runs out of memory renders both slower than one after the other.
+parallel_renders = 2
+render_free_mb = 2500
 # Proxies are high quality, so uploaded originals are deleted right after ingest to save disk.
 delete_uploads_after_ingest = true
 # Warn in the UI when free disk space drops below this (GB).

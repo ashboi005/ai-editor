@@ -99,7 +99,7 @@ def _ask(job: Job, cards: list[Card], quick: bool) -> dict:
         f"{len(c.options)} candidates" + (f", said in the video: \"{c.said}\"" if c.said else "") for c in cards)
     sheets = [_sheet(job, cards[i:i + PER_SHEET]) for i in range(0, len(cards), PER_SHEET)]
     if agy.exe():
-        work = job.dir / "review" / "pick"
+        work = job.dir / "review" / "pick" / cards[0].overlay.id     # several groups at once
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         names = [f"sheet{i}.png" for i in range(1, len(sheets) + 1)]

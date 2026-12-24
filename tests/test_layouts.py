@@ -108,6 +108,31 @@ def test_render_every_layout_with_card_and_music(job_with_media, media, tmp_path
     assert any((job.dir / "cards").glob("card_o1_a1.png"))
 
 
+def test_card_is_there_exactly_while_it_should_be(job_with_media, monkeypatch):
+    """Only its fading frames are sent to FFmpeg, so check the frames around and between the fades."""
+    import numpy as np
+    from PIL import Image
+
+    from editor import render as r
+    job = job_with_media
+    Image.new("RGB", (900, 900), "red").save(job.dir / "red.png")
+    clips = job.load("clips.json", list[r.Clip])
+    words, plan = job.load("words.json", list[Word]), job.load("plan.json", EditPlan)
+    plan.overlays = [Overlay(id="o1", at_word=0, until_word=1, asset="a1", query="x")]
+    a = {"a1": Asset(id="a1", overlay="o1", source="user", path="red.png")}
+    for start, end in ((0.5, 2.5), (1.0, 1.3)):         # a normal one, and one shorter than its fades
+        monkeypatch.setattr(r, "shown_cards", lambda *_: [r.Shown(plan.overlays[0], job.dir / "red.png", start, end, 200, 0.3)])
+        out = r.render(job, clips, plan, words, captions_file=None, out_name="card.mp4", assets=a)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-t", "3.5", "-vf", "crop=60:60:240:300,scale=1:1",
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+        px = np.frombuffer(raw, np.uint8).reshape(-1, 3).astype(int)
+        red = (px[:, 0] - px[:, 1:].max(axis=1)) > 200
+        shown = [i / 30 for i in np.flatnonzero(red)]
+        assert not [t for t in shown if not start < t < end]
+        assert red[round((start + r.FADE_IN) * 30) + 1:round((end - r.FADE_IN) * 30) - 1].all()
+        assert shown
+
+
 def test_missing_media_falls_back_to_face(job_with_media):
     job = job_with_media
     plan = job.load("plan.json", EditPlan)

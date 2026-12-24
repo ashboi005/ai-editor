@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import re
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -18,22 +21,60 @@ class FFmpegError(RuntimeError):
     pass
 
 
-_heavy = threading.RLock()
+SETTLE_S = 6.0          # a render needs this long to take the memory it will use
+_turn = threading.Condition()
+_running: list[tuple[float, bool]] = []      # (start, light) of every render and conversion in progress
+
+
+def free_memory_mb() -> float:
+    """Memory that programs can still take. Unknown (not Windows) counts as plenty."""
+    if os.name != "nt":
+        return float("inf")
+
+    class Status(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("total", "free", "page_total", "page_free", "v_total", "v_free", "v_ext")]
+    st = Status()
+    st.size = ctypes.sizeof(st)
+    return st.free / 2**20 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else float("inf")
+
+
+def _room(light: bool) -> bool:
+    """The first one always goes. Another joins it only if the memory is there: a PC that starts
+    swapping renders both slower than one after the other."""
+    if not _running:
+        return True
+    web = settings().web
+    settling = any(not lt and time.monotonic() - at < SETTLE_S for at, lt in _running)
+    need = float(web.get("render_free_mb", 2500)) * (0.5 if light else 1)
+    return len(_running) < int(web.get("parallel_renders", 2)) and not settling and free_memory_mb() >= need
 
 
 @contextmanager
-def heavy(waiting: Callable[[], object] | None = None, go: Callable[[], object] | None = None):
-    """One at a time across all videos: a render alone takes most cores and ~3 GB of memory."""
-    if not _heavy.acquire(blocking=False):
+def heavy(waiting: Callable[[], object] | None = None, go: Callable[[], object] | None = None, light: bool = False):
+    """Renders and conversions (light: they need less memory) over all videos: up to `parallel_renders`
+    at once."""
+    with _turn:
+        ready = _room(light)
+        if ready:
+            me = (time.monotonic(), light)
+            _running.append(me)
+    if not ready:
         if waiting:
             waiting()
-        _heavy.acquire()
+        with _turn:
+            while not _room(light):
+                _turn.wait(1.0)     # memory frees up without anyone telling us
+            me = (time.monotonic(), light)
+            _running.append(me)
         if go:
             go()
     try:
         yield
     finally:
-        _heavy.release()
+        with _turn:
+            _running.remove(me)
+            _turn.notify_all()
 
 
 def run(args: list[str], cwd: Path | None = None) -> str:

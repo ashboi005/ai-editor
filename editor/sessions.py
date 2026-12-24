@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -316,9 +317,11 @@ def make_clip(session: Job, topic_id: str) -> Job:
                   f"it work for someone who hasn't seen the rest.\n{b.prompt}".strip()[:2000]}))
     child.set_status("processing", "ingest", "Cutting this topic out of the recording", parent=session.id)
     try:
-        clips, new = [], []
+        new = []
         pieces = _pieces(t.spans, by_id)
-        for i, (cid, start, end, ws) in enumerate(pieces, start=1):
+
+        def cut(i: int, piece: tuple) -> tuple[Clip, float]:
+            cid, start, end, _ = piece
             src = sources[cid]
             a, z = max(0.0, start - PAD), min(src.duration or end + PAD, end + PAD)
             dest = child.media_dir / f"c{i}.mp4"
@@ -326,7 +329,11 @@ def make_clip(session: Job, topic_id: str) -> Job:
                 id=f"c{i}", src=src.src, role=Role.talk, width=src.width, height=src.height, has_audio=True,
                 note=f"{clock(a)} to {clock(z)} of the recording"), child, start=a, length=z - a)
             ingest.speech_audio(child, clip)
-            clips.append(clip)
+            return clip, a
+        with ThreadPoolExecutor(4) as pool:
+            done = list(pool.map(cut, range(1, len(pieces) + 1), pieces))
+        clips = [c for c, _ in done]
+        for (clip, a), (*_, ws) in zip(done, pieces):
             for w in ws:
                 new.append(w.model_copy(update={"id": len(new), "clip": clip.id, "start": max(0.0, w.start - a),
                                                 "end": min(clip.duration, w.end - a)}))

@@ -1,7 +1,7 @@
 """Background work: several videos are edited at once, each one's own tasks strictly in order.
 
 Most of an edit is waiting for an AI, so other videos can move on meanwhile. What is heavy for the
-machine (renders, conversions) takes turns through ff.heavy(). Quick tasks (a render after an
+machine (renders, conversions) is limited by ff.heavy(). Quick tasks (a render after an
 edit, cutting out a clip) go first and have a thread of their own, so they never wait behind a
 row of full edits.
 

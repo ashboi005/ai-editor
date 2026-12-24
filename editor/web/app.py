@@ -216,7 +216,7 @@ def _reviewers() -> list[str]:
 
 
 def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> FastAPI:
-    worker = worker or Worker(parallel=int(settings().web.get("parallel_videos", 5)))
+    worker = worker or Worker(parallel=int(settings().web.get("parallel_videos", 7)))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

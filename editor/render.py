@@ -12,6 +12,7 @@ Graph shape:
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from dataclasses import dataclass, field, replace
@@ -271,16 +272,26 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
         g.add(f"[{talk_a[i]}]atrim=start={p.src_start:.4f}:duration={d:.4f},asetpts=PTS-STARTPTS,"
               f"afade=t=in:st=0:d={f:.3f},afade=t=out:st={d - f:.4f}:d={f:.3f}[{pa}]")
         concat_in.append(f"[{pv}][{pa}]")
-    g.add(f"{''.join(concat_in)}concat=n={len(ps)}:v=1:a=1[vc][ac]")
+    g.add(f"{''.join(concat_in)}concat=n={len(ps)}:v=1:a=1[vj][ac]")
+    # Without this copy, one card is enough for FFmpeg to keep the frames of all pieces in memory
+    # until the end (measured: 1.8 GB instead of 0.8 GB after 45 s of a preview).
+    g.add("[vj]copy[vc]")
 
     # ---- image cards -----------------------------------------------------------------
     cur = "vc"
     for c in shown_cards(job, by_id, plan, assets, placed, ps, length, W, H):
-        ci = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{length:.3f}", "-i",
-                   c.card.relative_to(job.dir).as_posix())
+        # Only the frames in which the card fades: between them the overlay keeps showing the last one.
+        # A looping input as long as the video, for every card, took gigabytes.
+        ci = g.inp("-framerate", str(fps), "-threads", "1", "-i", c.card.relative_to(job.dir).as_posix())
+        first = int(c.start * fps)
+        count = int(c.end * fps) + 2 - first
+        edge = math.ceil(FADE_IN * fps) + 3
+        skip = max(0, count - 2 * edge)
         lab, nxt = g.label("ov"), g.label("vo")
         out_fade = max(c.start, c.end - FADE_IN)
         g.add(f"[{ci}:v]format=rgba,scale=iw*{c.scale:.4f}:-1,"
+              f"loop=loop={count - skip - 1}:size=1:start=0,settb=1/{fps},"
+              f"setpts='N+{first}+if(gte(N,{edge}),{skip},0)',"
               f"fade=t=in:st={c.start:.3f}:d={FADE_IN}:alpha=1,"
               f"fade=t=out:st={out_fade:.3f}:d={FADE_IN}:alpha=1[{lab}]")
         g.add(f"[{cur}][{lab}]overlay=x=(main_w-overlay_w)/2:y={c.y}:"
@@ -376,7 +387,8 @@ def render(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], quali
     # Write under a hidden temp name and rename when complete, so nothing (the web UI,
     # a download) can ever pick up a half-written file.
     tmp = out_dir / f".tmp_{out.name}"
-    args = [*g.inputs, "-/filter_complex", graph_file.name, "-map", "[vout]", "-map", "[aout]",
+    # Every filter gets this many threads of its own; one per core costs memory and is slower.
+    args = [*g.inputs, "-filter_complex_threads", "4", "-/filter_complex", graph_file.name, "-map", "[vout]", "-map", "[aout]",
             *ff.video_encoder_args(quality), "-r", str(v.fps),
             "-c:a", "aac", "-b:a", v.audio_bitrate, "-movflags", "+faststart",
             tmp.relative_to(job.dir).as_posix()]

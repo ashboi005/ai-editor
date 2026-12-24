@@ -148,7 +148,7 @@ def transcribe_long(job: Job, clips: list[Clip], fixture: Path | None = None) ->
             log.warning("Trying %s again: %s", part[1].id, e)
             return _transcribe(job, [part[1]])
     results = []
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(5) as pool:
         for t in pool.map(one, parts):
             results.append(t)
             job.set_status("processing", "transcribe", f"Transcribing speech: {len(results)} of {len(parts)} parts done")
@@ -183,9 +183,10 @@ def _transcribe(job: Job, clips: list[Clip], fixture: Path | None = None) -> Tra
         errors = []
         for name in order:
             try:
-                per_clip = {c.id: _robust(PROVIDERS[name], job.file(c.audio), c.duration, keyterms,
-                                          [PROVIDERS[o] for o in order if o != name])
-                            for c in talk}
+                with ThreadPoolExecutor(4) as pool:
+                    per_clip = dict(zip([c.id for c in talk], pool.map(
+                        lambda c: _robust(PROVIDERS[name], job.file(c.audio), c.duration, keyterms,
+                                          [PROVIDERS[o] for o in order if o != name]), talk)))
                 provider_used = name
                 break
             except (TranscribeError, httpx.HTTPError) as e:

@@ -29,7 +29,7 @@ from editor import brief as briefs
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
 from editor.models import Clip, EditPlan, Role
-from editor.pipeline import finish, latest_output, process, process_ready, render_job, redo
+from editor.pipeline import finish, latest_output, process, process_ready, redo, render_job, write_captions
 from editor.worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -243,9 +243,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     app = FastAPI(title="AI Shorts Editor", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(LiveRequests)
 
-    def queue_render(job: Job, quality: str = "preview", asked: bool = False) -> None:
-        if LIVE.get() and not asked:
-            return
+    def queue_render(job: Job, quality: str) -> None:
+        """Only when the user asks: an edit never renders by itself."""
         def task():
             job.set_status("rendering", quality, f"Rendering {quality}")
             render_job(job, quality)
@@ -571,7 +570,6 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                              label=body.label or "Edit words")
         except edits.EditError as e:
             raise HTTPException(400, str(e))
-        queue_render(job)
         return state(job)
 
     @app.post("/api/jobs/{job_id}/clips/{clip_id}")
@@ -581,14 +579,12 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             edits.set_frame(job, clip_id, body.frame)
         except edits.EditError as e:
             raise HTTPException(400, str(e))
-        queue_render(job)
         return state(job)
 
     @app.post("/api/jobs/{job_id}/hook")
     def post_hook(job_id: str, body: TextBody):
         job = full_edit(job_id)
         edits.set_hook(job, body.text)
-        queue_render(job)
         return state(job)
 
     def edit(job: Job, fn, *args, **kwargs) -> dict:
@@ -596,7 +592,6 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             fn(job, *args, **kwargs)
         except edits.EditError as e:
             raise HTTPException(400, str(e))
-        queue_render(job)
         return state(job)
 
     @app.post("/api/jobs/{job_id}/look")
@@ -734,8 +729,6 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             result = ai_edit(job, body.prompt, selected=body.selected, playhead=body.playhead)
         except (edits.EditError, llm.LLMUnavailable) as e:
             raise HTTPException(400, str(e))
-        if result["changed"]:
-            queue_render(job)
         return {"result": result, "state": state(job)}
 
     @app.post("/api/jobs/{job_id}/undo")
@@ -744,7 +737,6 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         label = edits.undo(job)
         if label is None:
             raise HTTPException(400, "Nothing to undo")
-        queue_render(job)
         return {"undone": label, "state": state(job)}
 
     @app.post("/api/jobs/{job_id}/render")
@@ -754,7 +746,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         job = get_job(job_id)
         if not job.has("plan.json"):
             raise HTTPException(400, "Job hasn't finished processing")
-        queue_render(job, body.quality, asked=True)
+        queue_render(job, body.quality)
         return state(job)
 
     @app.get("/api/jobs/{job_id}/download/{kind}")
@@ -768,7 +760,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         if kind == "final":
             p, mime = latest_output(job, "final"), "video/mp4"
         elif kind == "srt":
-            p, mime = job.dir / "captions.srt", "text/plain"
+            p, mime = write_captions(job, styled=False) if job.has("plan.json") else None, "text/plain"
         else:
             raise HTTPException(404)
         if p is None or not p.exists():
@@ -805,6 +797,9 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             raise HTTPException(400, "Job hasn't finished processing")
 
         def task():
+            if job.load("plan.json", dict)["version"] not in (job.status().get("preview_version"), job.status().get("final_version")):
+                job.set_status("rendering", "preview", "Rendering your changes for the export")
+                render_job(job, "preview")
             job.set_status("rendering", "export", "Building DaVinci/Premiere export")
             export.export_bundle(job)
             job.set_status("ready", message="Export ready")

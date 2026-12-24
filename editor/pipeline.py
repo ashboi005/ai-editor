@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from collections import Counter
@@ -74,22 +75,38 @@ def load_assets(job: Job) -> dict[str, Asset]:
     return {a.id: a for a in job.load("assets.json", list[Asset])}
 
 
+def looks(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
+    """Fingerprint of everything a render shows (undoing back to it gives the same one)."""
+    parts = [plan.model_dump_json(exclude={"version", "hook_options"}), *(x.model_dump_json() for x in [*clips, *words])]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()
+
+
+def write_captions(job: Job, *, styled: bool = True) -> Path:
+    """captions.srt (and .ass) of the edit as it is now. Returns the .srt."""
+    clips, words = job.load("clips.json", list[Clip]), job.load("words.json", list[Word])
+    plan = job.load("plan.json", EditPlan)
+    placed = place_words(words, plan.ranges)
+    if styled:
+        on = cap.canvas(clips[0], plan.language) if plan.language else cap.canvas()
+        cap.write_ass(placed, plan.captions, job.file("captions.ass"), total(plan.ranges), hook=plan.hook_text,
+                      look=plan.look, keep=plan.keep_together, on=on)
+    return cap.write_srt(placed, plan.captions, job.file("captions.srt"))
+
+
 def render_job(job: Job, quality: str = "preview") -> Path:
     with job.lock:
         clips = job.load("clips.json", list[Clip])
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)
         assets = load_assets(job)
-        placed = place_words(words, plan.ranges)
-        length = total(plan.ranges)
         if not plan.ranges:
             raise ValueError("Everything is cut - restore some words before rendering.")
         on = cap.canvas(clips[0], plan.language) if plan.language else cap.canvas()
-        cap.write_ass(placed, plan.captions, job.file("captions.ass"), length, hook=plan.hook_text,
-                      look=plan.look, keep=plan.keep_together, on=on)
-        cap.write_srt(placed, plan.captions, job.file("captions.srt"))
+        write_captions(job)
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
+    seen = {"version": plan.version, "looks": looks(clips, words, plan),
+            "ranges": [r.model_dump() for r in plan.ranges]}
     name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
     st = job.status()
 
@@ -101,6 +118,8 @@ def render_job(job: Job, quality: str = "preview") -> Path:
         else:
             out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
                          music=music.resolve(plan.music))
+    if quality == "preview":        # edits wait for the user's OK, so the page must know what it is playing
+        job.save("preview.json", seen)
     job.set_status("ready", message=f"{quality} rendered",
                    **{f"{quality}_version": plan.version, f"{quality}_file": name})
     for old in (job.dir / "out").glob(f"{quality}*.mp4"):

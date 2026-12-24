@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from editor.job import Job
+from editor.models import EditPlan
 
 STATE_FILES = ["words.json", "plan.json", "clips.json"]
 MAX_SNAPSHOTS = 50
@@ -76,6 +77,18 @@ def undo(job: Job) -> str | None:
         label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
         shutil.rmtree(last, ignore_errors=True)
         return label
+
+
+def plan_of(job: Job, version: int | None) -> EditPlan | None:
+    """The plan as it was at this version, if a snapshot still has it."""
+    for d in reversed(_snapshots(job)):
+        try:
+            plan = EditPlan.model_validate_json((d / "plan.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if plan.version == version:
+            return plan
+    return None
 
 
 def entries(job: Job) -> list[str]:

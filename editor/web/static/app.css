@@ -318,3 +318,8 @@ body.tl #tl { flex: 1; min-height: 0; display: grid; gap: 10px 12px; padding: 12
   .tlnames { display: none; } #tl #tracks { margin-left: 0; } .h { width: min(16px, 40%); }
 }
 @media (max-width: 640px) { label.check { white-space: normal; } .track { grid-template-columns: minmax(0, 1fr) 90px; } .track .tname, .track .tenergy { min-width: 0; } }
+/* Edits wait for "Update preview": always in reach, whatever part of the page you are on. */
+#pending { position: fixed; z-index: 30; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; box-sizing: border-box; width: max-content; max-width: calc(100% - 24px); padding: 10px 12px 10px 16px; border-radius: 12px; background: #14233a; color: #cfe3ff; border: 1px solid #2b4a78; box-shadow: 0 8px 28px rgba(0,0,0,.5); }
+#pending[hidden], body.tl #pending { display: none; }
+#pending button { white-space: nowrap; }
+body:has(#pending:not([hidden])) main.editor { padding-bottom: 84px; }

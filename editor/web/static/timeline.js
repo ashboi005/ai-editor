@@ -660,8 +660,7 @@ const TL = (() => {
     else {
       P.pause(); const t = P.t;
       D = null; pick = null; sel.clear();
-      // The edits made here have no preview yet.
-      load().then(() => { if (previewStale() && !BUSY.has(S.status.state)) mutate("/render", { quality: "preview" }); else if (video.duration) video.currentTime = t; });
+      load().then(() => { if (video.duration && !previewStale()) video.currentTime = t; });
     }
   }
   $("#mtext").onclick = () => show(false); $("#mtime").onclick = () => show(true);

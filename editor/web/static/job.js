@@ -41,7 +41,15 @@ function setState(s) {
 }
 
 function previewStale() {
-  return S.plan && S.preview && S.preview.version != null && S.preview.version !== S.plan.version;
+  return S.plan && S.preview && S.preview.version != null && S.preview.version !== S.plan.version && S.preview.stale !== false;
+}
+// When a word is said in what the page plays: after edits that's still the older preview.
+const at = w => !TL.on && previewStale() ? w.pt : w.t;
+const atEnd = w => !TL.on && previewStale() ? w.pte : w.te;
+function editTime(t) {              // moment of the preview -> the same moment of the edit as it is now
+  if (TL.on || !previewStale()) return t;
+  const w = kept.filter(w => w.t != null && w.pt <= t + 0.05).pop();
+  return w ? w.t + Math.min(Math.max(0, t - w.pt), w.te - w.t) : t;
 }
 
 // ---------------------------------------------------------------- captions-only videos
@@ -98,9 +106,10 @@ function render() {
       if (wasPlaying) video.play().catch(() => {});
     }, { once: true });
   }
-  $("#vstate").textContent = !S.preview ? "" :
-    (BUSY.has(st) && previewStale()) ? "Updating preview…" :
-    previewStale() ? "Preview is out of date" : "";
+  // Edits are saved at once but rendered only when asked, so you can make as many as you like.
+  const stale = previewStale() && st !== "archived";
+  $("#vstate").textContent = !stale ? "" : BUSY.has(st) ? "Updating preview…" : "Before your changes";
+  $("#pending").hidden = !stale || BUSY.has(st);
 
   // Meta line
   if (S.plan) {
@@ -195,11 +204,11 @@ function wordsText(a, b, max = 6) {
   return ws.length > max ? ws.slice(0, max).join(" ") + " …" : ws.join(" ");
 }
 function jumpTo(wordId) {
-  const w = (S.words || []).find(w => w.id >= wordId && !w.cut && w.t != null);
-  if (w) goTo(w.t + 0.01);
+  const w = (S.words || []).find(w => w.id >= wordId && !w.cut && at(w) != null);
+  if (w) goTo(at(w) + 0.01);
 }
 function goTo(t) {
-  if (TL.on) TL.seek(t); else if (!previewStale()) video.currentTime = t;
+  if (TL.on) TL.seek(t); else video.currentTime = t;
 }
 
 function zoomSelect(s) {
@@ -374,7 +383,7 @@ function renderTranscript() {
     html += `<span class="${cls.join(" ")}" data-id="${w.id}" title="${esc(w.display === "" ? "caption hidden (audio kept)" : title)}">${esc(label)}</span> `;
   }
   box.innerHTML = html;
-  kept = S.words.filter(w => !w.cut && w.t != null).sort((a, b) => a.t - b.t);
+  kept = S.words.filter(w => at(w) != null).sort((a, b) => at(a) - at(b));
   updateSelbar();
 }
 
@@ -435,7 +444,7 @@ document.addEventListener("mouseup", e => {
   // Plain click on a kept word: jump the preview there.
   if (!dragMoved && !e.shiftKey && el) {
     const w = S.words[+el.dataset.id];
-    if (w && w.t != null && !previewStale()) { video.currentTime = w.t + 0.01; }
+    if (w && at(w) != null) { video.currentTime = at(w) + 0.01; }
   }
 });
 tbox.addEventListener("dblclick", e => { const el = wordEl(e.target); if (el) editCaption(); });
@@ -507,7 +516,7 @@ $("#undo").onclick = async () => {
   const r = await mutate("/undo");
   if (r?.undone) log("note", `Undid: ${r.undone}`);
 };
-$("#rprev").onclick = () => mutate("/render", { quality: "preview" });
+$("#pendgo").onclick = $("#rprev").onclick = () => mutate("/render", { quality: "preview" });
 $("#rfinal").onclick = () => mutate("/render", { quality: "final" });
 $("#hooksave").onclick = () => mutate("/hook", { text: $("#hook").value });
 $("#hook").addEventListener("keydown", e => { if (e.key === "Enter") $("#hooksave").click(); });
@@ -702,7 +711,7 @@ async function sendPrompt() {
   const t0 = Date.now(), tick = setInterval(() => { $("#send").textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
   busy = true;
   try {
-    const r = await api(jobUrl("/ai"), { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: (TL.on ? TL.t : video.currentTime) || null } });
+    const r = await api(jobUrl("/ai"), { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: (TL.on ? TL.t : editTime(video.currentTime)) || null } });
     if (r.result.reply) log("ai", r.result.reply);
     r.result.notes.forEach(n => log("note", n));
     setState(r.state);
@@ -734,11 +743,11 @@ document.addEventListener("keydown", e => {
 let nowId = null;
 function tick() {
   let id = null;
-  if (kept.length && !previewStale()) {
+  if (kept.length) {
     const t = video.currentTime;
     let lo = 0, hi = kept.length - 1, found = -1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (kept[mid].t <= t) { found = mid; lo = mid + 1; } else hi = mid - 1; }
-    if (found >= 0 && t <= kept[found].te + 0.15) id = kept[found].id;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (at(kept[mid]) <= t) { found = mid; lo = mid + 1; } else hi = mid - 1; }
+    if (found >= 0 && t <= atEnd(kept[found]) + 0.15) id = kept[found].id;
   }
   if (id !== nowId) {
     tbox.querySelector(".w.now")?.classList.remove("now");

@@ -23,7 +23,7 @@ from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Word
-from editor.pipeline import latest_output, load_assets
+from editor.pipeline import latest_output, load_assets, write_captions
 from editor.timeline import overlay_window, pieces, place_words, total
 
 
@@ -193,10 +193,13 @@ def export_bundle(job: Job) -> Path:
         _link_or_copy(track[0], media / track[0].name)
     xml = build_xml(job, clips, words, plan, assets, media, job.id)
     (stage / "timeline.xml").write_text(xml, encoding="utf-8")
+    write_captions(job)
     for name in ("captions.srt", "captions.ass"):
         if job.has(name):
             shutil.copy2(job.file(name), stage / name)
-    ref = latest_output(job, "final") or latest_output(job, "preview")
+    st = job.status()
+    quality = "final" if st.get("final_version") == plan.version else "preview"
+    ref = latest_output(job, quality)
     if ref:
         _link_or_copy(ref, stage / "reference.mp4")
     (stage / "README.txt").write_text(README, encoding="utf-8")

@@ -87,8 +87,11 @@ def test_video_stays_as_it_is_and_only_gets_captions(client, finished):
 
     # hiding a word changes captions, never the length
     s = client.post(f"/api/jobs/{jid}/words", json={"cut": [2]}).json()
-    assert s["plan"]["duration"] == dur and "GAME" not in (d / "captions.ass").read_text(encoding="utf-8")
+    assert s["plan"]["duration"] == dur and s["preview"]["stale"]       # rendered once, when asked, for all changes
+    s = client.post(f"/api/jobs/{jid}/render", json={"quality": "preview"}).json()
+    assert "GAME" not in (d / "captions.ass").read_text(encoding="utf-8")
     s = client.post(f"/api/jobs/{jid}/look", json={"place": "top", "style": "plain"}).json()
+    s = client.post(f"/api/jobs/{jid}/render", json={"quality": "preview"}).json()
     assert s["plan"]["look"]["place"] == "top" and f"\\pos(960,{int(1080 * .16)})" in (d / "captions.ass").read_text(encoding="utf-8")
     assert client.post(f"/api/jobs/{jid}/look", json={"place": "left"}).status_code == 400
     for path, body in (("music", {"enabled": True}), ("zoom", {"from_word": 1, "to_word": 2}), ("redo", {}), ("hook", {"text": "x"})):

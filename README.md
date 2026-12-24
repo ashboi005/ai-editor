@@ -111,6 +111,7 @@ In translated lines the words share the line's time, so the highlighted word is 
   - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "saare zooms hata do"
   - it knows every take, including the cut ones: "I said the setup line three times, keep the second one"
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
+- Changes are saved at once but nothing renders by itself. Make as many as you like, then press **Update preview** in the bar at the bottom.
 - **Render final** gives the 1080×1920 MP4.
 - **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked.
 - **Delete** next to a video on the home page removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
@@ -129,7 +130,7 @@ Press **Timeline** at the top of a video to edit on tracks instead of in the tra
 - **Images** can also be dropped or pasted onto the timeline.
 - **Ask AI** works here too and knows what is selected and where the playhead is.
 
-The picture is played straight from your clips with everything drawn on top, so changes show at once and nothing has to render. Going back to the transcript, or pressing Render, makes the real video. The first time a video is opened here, small copies for smooth playback are made (a few seconds per minute of video, about 10 MB per minute; deleted with the rest of the media).
+The picture is played straight from your clips with everything drawn on top, so changes show at once and nothing has to render. Pressing Render makes the real video. The first time a video is opened here, small copies for smooth playback are made (a few seconds per minute of video, about 10 MB per minute; deleted with the rest of the media).
 
 | Key | Does |
 |---|---|

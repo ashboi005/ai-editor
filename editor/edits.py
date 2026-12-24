@@ -1,7 +1,7 @@
 """Edits to a job's state, shared by the web UI, the AI edit box and the CLI.
 
 Every edit: take an undo snapshot -> change words/clips/plan -> rebuild the plan.
-Nothing here renders; callers queue a preview render afterwards.
+Nothing here renders: the user makes as many changes as they like, then asks for a new preview.
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from editor import music as music_mod
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
-from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Split, Word
-from editor.pipeline import latest_output, load_assets, plan_from_words, ranges_from_words
+from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Split, Word
+from editor.pipeline import latest_output, load_assets, looks, plan_from_words, ranges_from_words
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
 
@@ -578,6 +578,15 @@ def undo(job: Job) -> str | None:
         return label
 
 
+def _in_preview(job: Job, version: int | None) -> dict:
+    """What the current preview was rendered from: {"ranges", "looks"}, or {} if that isn't known."""
+    if job.has("preview.json"):
+        seen = job.load("preview.json", dict)
+        if seen.get("version") == version:
+            return {**seen, "ranges": [Range(**r) for r in seen["ranges"]]}
+    return {"ranges": plan.ranges} if (plan := history.plan_of(job, version)) else {}
+
+
 def ui_state(job: Job) -> dict:
     """Everything the editor page needs in one response."""
     status = job.status()
@@ -620,6 +629,17 @@ def ui_state(job: Job) -> dict:
         if f is not None:
             out[q] = {"url": f"/jobs/{job.id}/out/{f.name}?v={int(f.stat().st_mtime)}",
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
+    if "preview" in out and "plan" in out and out["preview"]["version"] not in (None, plan.version):
+        seen = _in_preview(job, out["preview"]["version"])
+        out["preview"]["stale"] = seen.get("looks") != looks(clips, words, plan)
+        if out["preview"]["stale"] and seen:        # where each word is in the preview that is still playing
+            there = {p.word.id: p for p in place_words(
+                [w.model_copy(update={"cut": False}) for w in words
+                 if any(r.clip == w.clip and min(w.end, r.end) - max(w.start, r.start) > (w.end - w.start) / 2 for r in seen["ranges"])],
+                seen["ranges"])}
+            for w in out["words"]:
+                p = there.get(w["id"])
+                w["pt"], w["pte"] = (round(p.start, 3), round(p.end, 3)) if p else (None, None)
     if job.has("stats.json"):
         out["stats"] = job.load("stats.json", dict)
     zp = job.dir / "out" / f"{job.id}_export.zip"

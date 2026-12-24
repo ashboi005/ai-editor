@@ -54,15 +54,22 @@ def test_full_review_flow(client, clips):
     assert not (jobdir / "uploads").exists()
     assert (jobdir / "media" / "c1.mp4").exists()
 
-    # Cut two kept words -> shorter edit, new plan version, preview re-rendered for it.
+    # Cut two kept words -> shorter edit, new plan version, but nothing renders until it's asked for.
     kept = [w["id"] for w in s["words"] if not w["cut"]][:2]
     s = client.post(f"/api/jobs/{jid}/words", json={"cut": kept}).json()
     assert s["plan"]["version"] == v1 + 1
     assert s["plan"]["duration"] < dur1
-    assert s["preview"]["version"] == s["plan"]["version"]
-
-    r = client.post(f"/api/jobs/{jid}/undo").json()
+    assert s["preview"]["version"] == v1 and s["preview"]["stale"] is True
+    # The page still plays the old preview, so it's told where every word is in that one.
+    first = [w for w in s["words"] if not w["cut"]][0]
+    assert all(s["words"][i]["pt"] is not None for i in kept) and first["pt"] > first["t"]
+    s = client.post(f"/api/jobs/{jid}/words", json={"display": {str(first["id"]): "Fixed"}}).json()
+    assert s["preview"]["version"] == v1 and s["preview"]["stale"] is True
+    assert "Fixed" in client.get(f"/api/jobs/{jid}/download/srt").text      # the captions file is never old
+    for _ in range(2):
+        r = client.post(f"/api/jobs/{jid}/undo").json()
     assert r["state"]["plan"]["duration"] == dur1
+    assert r["state"]["preview"]["stale"] is False                          # back to what the preview shows
 
     s = client.post(f"/api/jobs/{jid}/clips/c2", json={"frame": "fill"}).json()
     assert s["clips"][1]["frame"] == "fill"
@@ -70,6 +77,8 @@ def test_full_review_flow(client, clips):
 
     s = client.post(f"/api/jobs/{jid}/hook", json={"text": "RTX 4050 worth it?"}).json()
     assert s["plan"]["hook_text"] == "RTX 4050 worth it?"
+    s = client.post(f"/api/jobs/{jid}/render", json={"quality": "preview"}).json()
+    assert s["preview"]["version"] == s["plan"]["version"] and "pt" not in s["words"][0]
     assert "Hook," in (jobdir / "captions.ass").read_text(encoding="utf-8")
 
     # No LLM key -> clear 400, not a crash.
@@ -148,7 +157,8 @@ def test_layouts_images_music_api(client, clips, media, monkeypatch, tmp_path):
     assert s["music"]["track"] == "song.mp3" and s["library"][0]["mood"] == "chill"
     s = client.post(f"{base}/music", json={"volume_db": -26}).json()
     assert s["music"]["volume_db"] == -26
-    assert s["preview"]["version"] == s["plan"]["version"]  # sync worker rendered it all
+    s = client.post(f"{base}/render", json={"quality": "preview"}).json()
+    assert s["preview"]["version"] == s["plan"]["version"]
     graph = (Path(s["stats"]["job"]) / "graph_preview.txt").read_text()
     assert "sidechaincompress" in graph and "enable='between" in graph
 

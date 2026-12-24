@@ -16,18 +16,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import edits, export, llm, purge
+from editor import edits, export, llm, purge, sessions
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
-from editor.models import Role
-from editor.pipeline import finish, latest_output, process, render_job, redo
+from editor.models import Clip, Role
+from editor.pipeline import finish, latest_output, process, process_ready, render_job, redo
 from editor.worker import Worker
 
 STATIC = Path(__file__).parent / "static"
@@ -172,7 +173,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         for job in Job.all():
             st = job.status().get("state")
             if st in ("queued", "processing", "rendering"):
-                job.set_status("error" if not job.has("plan.json") else "ready",
+                usable = job.has("plan.json") or (sessions.is_session(job) and sessions.load(job).topics)
+                job.set_status("ready" if usable else "error",
                                message="Interrupted by a server restart")
         stop = threading.Event()
 
@@ -198,7 +200,43 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                       queued_message=f"{quality.title()} render queued")
 
     def state(job: Job) -> dict:
-        return edits.ui_state(job)
+        s = edits.ui_state(job)
+        if sessions.is_session(job):
+            s["session"] = sessions.ui(job)
+        return s
+
+    def save_uploads(files: list[UploadFile], job: Job) -> list[Path]:
+        up = job.dir / "uploads"
+        up.mkdir(exist_ok=True)
+        out = []
+        for i, f in enumerate(files):
+            dest = up / f"{i + 1:02d}_{SAFE_NAME.sub('_', Path(f.filename or 'file').name)[-80:]}"
+            with open(dest, "wb") as fh:
+                shutil.copyfileobj(f.file, fh, 4 * 1024 * 1024)
+            out.append(dest)
+        return out
+
+    def make_clips(session: Job, ids: list[str]) -> None:
+        """Cut the topics out now, then queue one normal edit per clip."""
+        failed = []
+        for n, tid in enumerate(ids, start=1):
+            session.set_status("processing", "cut", f"Cutting out clip {n} of {len(ids)}")
+            try:
+                child = sessions.make_clip(session, tid)
+            except Exception as e:  # noqa: BLE001 - one bad clip must not stop the others
+                logging.getLogger(__name__).exception("clip %s failed", tid)
+                failed.append(str(e))
+                continue
+            worker.submit(child, "process", lambda c=child: process_ready(c), queued_message="Waiting for its turn to be edited")
+        session.set_status("ready", message=f"{len(ids) - len(failed)} clip(s) on their way"
+                           + (f", {len(failed)} failed: {failed[0]}" if failed else ""))
+
+    def find_and_make(session: Job, r: sessions.Request) -> None:
+        session.set_status("processing", "topics", "AI is reading everything and looking for topics (can take a few minutes)")
+        now, later = sessions.find_topics(session, r)
+        make_clips(session, [t.id for t in now])
+        if not now:
+            session.set_status("ready", message="No matching topic found" + ("; see the other topics" if later else ""))
 
     # ---- pages ---------------------------------------------------------------------
     @app.get("/")
@@ -207,8 +245,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.get("/job/{job_id}")
     def job_page(job_id: str):
-        get_job(job_id)
-        return FileResponse(STATIC / "job.html")
+        page = "session.html" if sessions.is_session(get_job(job_id)) else "job.html"
+        return FileResponse(STATIC / page)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.mount("/jobs", StaticFiles(directory=jobs_root()), name="jobs")
@@ -305,6 +343,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             s = edits.ui_state(job)
             out.append({"id": job.id, "status": s["status"], "plan": s.get("plan"),
                         "clips": len(s.get("clips", [])), "final": "final" in s,
+                        "session": len(sessions.load(job).topics) if sessions.is_session(job) else None,
                         "preview": s.get("preview", {}).get("url"), "mb": folder_mb(job.dir)})
         return out
 
@@ -322,17 +361,10 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         except ValueError as e:
             raise HTTPException(400, f"Something in the brief isn't valid: {e}")
         job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
-        up = job.dir / "uploads"
-        up.mkdir(exist_ok=True)
-        saved, roles, notes = [], {}, {}
-        for i, f in enumerate(files):
-            name = f"{i + 1:02d}_{SAFE_NAME.sub('_', Path(f.filename or 'file').name)[-80:]}"
-            dest = up / name
-            with open(dest, "wb") as out:
-                while chunk := await f.read(4 * 1024 * 1024):
-                    out.write(chunk)
-            saved.append(dest)
-            item = items[i] if i < len(items) else {}
+        up, roles, notes = job.dir / "uploads", {}, {}
+        saved = await run_in_threadpool(save_uploads, files, job)
+        for i, dest in enumerate(saved):
+            name, item = dest.name, items[i] if i < len(items) else {}
             if item.get("role") in {r.value for r in Role}:
                 roles[name] = Role(item["role"])
             if item.get("note"):
@@ -350,6 +382,50 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         job.set_status("queued", "upload", "Uploaded, waiting to process")
         worker.submit(job, "process", task, queued_message="Uploaded, waiting to process")
         return {"id": job.id}
+
+    # ---- clips from a long recording ---------------------------------------------------
+    @app.post("/api/sessions")
+    async def create_session(files: list[UploadFile] = File(...), meta: str = Form("{}")):
+        try:
+            m = json.loads(meta)
+            r = sessions.Request.model_validate(m.get("request") or {})
+        except ValueError as e:
+            raise HTTPException(400, f"Something in the form isn't valid: {e}")
+        job = Job.create(m.get("name") or Path(files[0].filename or "recording").stem)
+        saved = await run_in_threadpool(save_uploads, files, job)
+        job.save("session.json", sessions.Session(request=r))
+        fixture = Path(m["fixture"]) if m.get("fixture") and os.environ.get("EDITOR_ALLOW_FIXTURE") == "1" else None
+
+        def task():
+            sessions.prepare(job, saved, r, fixture=fixture)
+            find_and_make(job, r)
+        job.set_status("queued", "upload", "Uploaded, waiting to process")
+        worker.submit(job, "session", task, queued_message="Uploaded, waiting to process")
+        return {"id": job.id}
+
+    def recording(job_id: str) -> Job:
+        job = get_job(job_id)
+        if not sessions.is_session(job) or not job.has("transcript.json"):
+            raise HTTPException(400, "This isn't a finished recording.")
+        if job.status().get("state") in ("queued", "processing"):
+            raise HTTPException(409, "Still busy with this recording")
+        if not all(Path(c.src).exists() for c in job.load("clips.json", list[Clip])):
+            raise HTTPException(400, "The recording was deleted to free space. Upload it again to make more clips.")
+        return job
+
+    @app.post("/api/sessions/{job_id}/find")
+    def post_find(job_id: str, body: sessions.Request):
+        job = recording(job_id)
+        worker.submit(job, "session", lambda: find_and_make(job, body), queued_message="Waiting to look for topics")
+        return state(job)
+
+    @app.post("/api/sessions/{job_id}/make/{topic_id}")
+    def post_make(job_id: str, topic_id: str):
+        job = recording(job_id)
+        if topic_id not in {t.id for t in sessions.load(job).topics}:
+            raise HTTPException(404, "No such topic")
+        worker.submit(job, f"make-{topic_id}", lambda: make_clips(job, [topic_id]), queued_message="Waiting to cut this clip")
+        return state(job)
 
     @app.get("/api/jobs/{job_id}")
     def get_state(job_id: str):

@@ -66,16 +66,17 @@ function lookColor(style, color) {
   return ["#FFE100", "#FFFFFF"].includes(color.toUpperCase()) ? (["plain", "single"].includes(style) ? "#FFFFFF" : "#FFE100") : color;
 }
 
-// A form for a brief. value() reads it back.
-function briefForm(box, prefs, start) {
+// A form for a brief. value() reads it back. inClips: lengths are asked per clip, elsewhere.
+function briefForm(box, prefs, start, inClips = false) {
   let look;
   function draw(b) {
     look = { ...b.look };
     const len = b.length !== "target" ? b.length : LENGTHS.some(([v]) => v === String(b.target_s)) ? String(b.target_s) : "custom";
     box.innerHTML = `
-      <textarea data-f="prompt" rows="3" maxlength="2000" placeholder='Tell the AI what you want (optional), e.g. "focus on the Unity part, skip the Blender rant, make it punchy"'>${esc(b.prompt)}</textarea>
+      <textarea data-f="prompt" rows="3" maxlength="2000" placeholder='${inClips ? 'Anything else, in your own words (optional), e.g. "make clips from the funny arguments, skip everything about school"'
+        : 'Tell the AI what you want (optional), e.g. "focus on the Unity part, skip the Blender rant, make it punchy"'}'>${esc(b.prompt)}</textarea>
       <div class="bgrid">
-        <label>Length <select data-f="length">${opts(LENGTHS, len)}</select>
+        <label ${inClips ? "hidden" : ""}>Length <select data-f="length">${opts(LENGTHS, len)}</select>
           <span class="chk" data-custom ${len === "custom" ? "" : "hidden"}><input type="number" data-f="target_s" min="10" max="1800" value="${b.target_s}"> seconds</span></label>
         <label>Pace <select data-f="pace">${opts([["relaxed", "Relaxed (natural pauses)"], ["normal", "Normal"], ["snappy", "Snappy (almost no pauses)"]], b.pace)}</select></label>
         <label>Zooms <select data-f="zooms">${opts([["none", "None"], ["some", "Some"], ["lots", "Lots"]], b.zooms)}</select></label>
@@ -88,15 +89,15 @@ function briefForm(box, prefs, start) {
       <label class="check"><input type="checkbox" data-f="check_cut" ${b.check_cut ? "checked" : ""}> Let me check the cut before images, zooms and music are added</label>`;
   }
   const f = name => box.querySelector(`[data-f="${name}"]`);
-  box.addEventListener("click", e => {
+  box.onclick = e => {
     const k = e.target.closest("[data-look]"); if (!k) return;
     look = { style: k.dataset.look, color: lookColor(k.dataset.look, f("color").value), size: f("size").value };
     box.querySelector("[data-looks]").innerHTML = lookPicker(look);
-  });
-  box.addEventListener("change", e => {
+  };
+  box.onchange = e => {
     if (e.target.dataset.f === "length") box.querySelector("[data-custom]").hidden = e.target.value !== "custom";
     if (e.target.dataset.f === "color") { look.color = e.target.value; box.querySelectorAll(".demo").forEach(d => d.style.setProperty("--c", look.color)); }
-  });
+  };
   draw(start);
   return {
     set: draw,
@@ -106,6 +107,52 @@ function briefForm(box, prefs, start) {
                pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, music: f("music").value, music_db: +f("music_db").value,
                prompt: f("prompt").value.trim(), check_cut: f("check_cut").checked,
                look: { style: look.style, color: f("color").value.toUpperCase(), size: f("size").value } };
+    },
+  };
+}
+
+// Clips mode: how many clips, and what each is about ("Clip 2 is about ___, about ___ long").
+const CLIP_LENGTHS = [["", "as long as it needs"], ["30", "30 seconds"], ["45", "45 seconds"], ["60", "1 minute"], ["90", "1½ minutes"], ["170", "just under 3 minutes"]];
+function clipsForm(box, start = { count: 0, seconds: 60, wants: [] }) {
+  let wants = start.wants.map(w => ({ topic: w.topic, seconds: w.seconds == null ? "" : String(w.seconds) }));
+  box.innerHTML = `
+    <div class="fill">Make <select data-c="count">${opts([["0", "as many good clips as the AI finds (up to 5)"], ...Array.from({ length: 10 }, (_, i) => [String(i + 1), `${i + 1} clip${i ? "s" : ""}`])], String(start.count))}</select>
+      <span>each about</span> <select data-c="seconds">${opts(CLIP_LENGTHS, start.seconds == null ? "" : String(start.seconds))}</select></div>
+    <div data-rows></div>
+    <button type="button" data-add>+ Name a topic</button>`;
+  const rows = box.querySelector("[data-rows]"), count = box.querySelector('[data-c="count"]');
+  function draw() {
+    rows.innerHTML = wants.map((w, i) => `<div class="fill" data-i="${i}"><span>Clip ${i + 1} is about</span>
+      <input data-w="topic" maxlength="300" value="${esc(w.topic)}" placeholder="${i ? "leave empty and the AI picks" : "e.g. why Unity is better than Unreal"}">
+      <select data-w="seconds" title="Length of this clip">${opts([["same", "same length"], ...CLIP_LENGTHS.slice(1)], w.seconds || "same")}</select>
+      <button type="button" class="x" data-rm title="Remove this line">✕</button></div>`).join("");
+    box.querySelector("[data-add]").hidden = wants.length >= 10;
+  }
+  count.onchange = () => {   // one line per clip; lines with something in them are never thrown away
+    const n = +count.value;
+    while (wants.length < n) wants.push({ topic: "", seconds: "" });
+    if (n) while (wants.length > n && !wants[wants.length - 1].topic.trim()) wants.pop();
+    if (n && wants.length > n) count.value = String(wants.length);
+    draw();
+  };
+  box.querySelector("[data-add]").onclick = () => {
+    wants.push({ topic: "", seconds: "" });
+    if (+count.value && +count.value < wants.length) count.value = String(wants.length);
+    draw(); rows.lastElementChild.querySelector("input").focus();
+  };
+  rows.addEventListener("input", e => { const i = e.target.closest("[data-i]")?.dataset.i; if (i != null) wants[i][e.target.dataset.w] = e.target.value === "same" ? "" : e.target.value; });
+  rows.addEventListener("click", e => {
+    if (!e.target.matches("[data-rm]")) return;
+    const was = wants.length;
+    wants.splice(+e.target.closest("[data-i]").dataset.i, 1);
+    if (+count.value === was && wants.length) count.value = String(wants.length);
+    draw();
+  });
+  draw();
+  return {
+    value() {
+      const sec = box.querySelector('[data-c="seconds"]').value;
+      return { count: +count.value, seconds: sec ? +sec : null, wants: wants.map(w => ({ topic: w.topic.trim(), seconds: w.seconds ? +w.seconds : null })) };
     },
   };
 }

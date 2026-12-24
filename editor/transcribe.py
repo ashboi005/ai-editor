@@ -9,10 +9,13 @@ from __future__ import annotations
 import logging
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
+import numpy as np
 
+from editor import ff, loudness
 from editor.config import read_list, secret, settings
 from editor.job import Job
 from editor.models import Clip, Role, Transcript, Word
@@ -110,7 +113,63 @@ def _robust(fn, audio: Path, duration: float, keyterms: list[str], others=()) ->
     return words
 
 
+CHUNK_S = 600.0
+
+
+def _chunks(audio: Path, duration: float) -> list[tuple[float, float]]:
+    """~10 minute pieces of a long recording, split inside a pause near each mark."""
+    if duration <= CHUNK_S * 1.5:
+        return [(0.0, duration)]
+    loud = loudness.analyse(np.array(loudness.measure(audio), dtype=float))
+    marks = [0.0]
+    while duration - marks[-1] > CHUNK_S * 1.5:
+        t = marks[-1] + CHUNK_S
+        pauses = [(a + b) / 2 for a, b in loud.silences if t - 60 < (a + b) / 2 < t + 60]
+        marks.append(min(pauses, key=lambda p: abs(p - t)) if pauses else loud.quietest(t - 1, t + 1, t))
+    return list(zip(marks, marks[1:] + [duration]))
+
+
+def transcribe_long(job: Job, clips: list[Clip], fixture: Path | None = None) -> Transcript:
+    """Transcribe hours of audio: in pieces, a few at once, so one hiccup doesn't cost everything."""
+    if fixture or all(c.duration <= CHUNK_S * 1.5 for c in clips):
+        return transcribe(job, clips, fixture=fixture)
+    parts: list[tuple[Clip, Clip, float]] = []
+    for c in clips:
+        for n, (a, b) in enumerate(_chunks(job.dir / c.audio, c.duration)):
+            piece = job.media_dir / f"{c.id}_{n:03d}.flac"
+            ff.run(["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(job.dir / c.audio), "-c:a", "flac", str(piece)])
+            parts.append((c, c.model_copy(update={"id": f"{c.id}_{n:03d}", "duration": b - a,
+                                                  "audio": piece.relative_to(job.dir).as_posix()}), a))
+
+    def one(part: tuple[Clip, Clip, float]) -> Transcript:
+        try:
+            return _transcribe(job, [part[1]])
+        except TranscribeError as e:
+            log.warning("Trying %s again: %s", part[1].id, e)
+            return _transcribe(job, [part[1]])
+    results = []
+    with ThreadPoolExecutor(3) as pool:
+        for t in pool.map(one, parts):
+            results.append(t)
+            job.set_status("processing", "transcribe", f"Transcribing speech: {len(results)} of {len(parts)} parts done")
+    words = []
+    for (clip, _, offset), t in zip(parts, results):
+        words += [w.model_copy(update={"id": len(words) + i, "clip": clip.id, "start": w.start + offset, "end": w.end + offset})
+                  for i, w in enumerate(t.words)]
+    for _, piece, _ in parts:
+        job.file(piece.audio).unlink(missing_ok=True)
+    out = Transcript(provider=results[0].provider, words=words)
+    job.save("transcript.json", out)
+    return out
+
+
 def transcribe(job: Job, clips: list[Clip], fixture: Path | None = None) -> Transcript:
+    transcript = _transcribe(job, clips, fixture)
+    job.save("transcript.json", transcript)
+    return transcript
+
+
+def _transcribe(job: Job, clips: list[Clip], fixture: Path | None = None) -> Transcript:
     talk = [c for c in clips if c.role == Role.talk]
     keyterms = read_list(settings().paths.glossary)
     per_clip: dict[str, list[dict]] = {}
@@ -140,6 +199,4 @@ def transcribe(job: Job, clips: list[Clip], fixture: Path | None = None) -> Tran
             words.append(Word(id=len(words), clip=clip.id, text=str(w["text"]),
                               start=float(w["start"]), end=float(w["end"]),
                               conf=float(w.get("conf", 1.0))))
-    transcript = Transcript(provider=provider_used, words=words)
-    job.save("transcript.json", transcript)
-    return transcript
+    return Transcript(provider=provider_used, words=words)

@@ -104,7 +104,11 @@ function render() {
   renderReview();
   renderChat();
   $("#bexport").disabled = !ready || BUSY.has(st);
-  $("#bredo").disabled = !ready || BUSY.has(st);
+  // After a failure the clips and transcript are often fine: the edit can simply run again.
+  const retry = st === "error" && !!S.clips;
+  $("#bredo").disabled = !(ready || retry) || BUSY.has(st);
+  $("#bredo").textContent = retry && !S.plan ? "↻ Try again" : "↻ Redo edit";
+  if (S.status.parent) { $("#parent").hidden = false; $("#parent").href = "/job/" + encodeURIComponent(S.status.parent); }
   $("#dlexport").hidden = !S.export;
   if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
   renderTranscript();

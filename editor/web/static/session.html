@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clips</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <a href="/">← Videos</a>
+    <b id="title"></b>
+    <span id="pill" class="pill"></span>
+    <span class="grow"></span>
+    <span id="disk" class="muted"></span>
+  </header>
+  <main class="home">
+    <section class="card">
+      <h2>Clips from this recording</h2>
+      <div id="info" class="muted"></div>
+      <div id="stages"></div>
+      <div id="notes"></div>
+      <div id="made" class="topics"></div>
+    </section>
+    <section class="card" id="otherbox" hidden>
+      <h2>Other topics found</h2>
+      <div class="muted">Not made yet. Pick any you like.</div>
+      <div id="others" class="topics"></div>
+    </section>
+    <section class="card" id="morebox" hidden>
+      <h2>Look for more clips</h2>
+      <div class="hint muted">Searches the same recording again. No new upload or transcription.</div>
+      <div class="brief"><div id="clipsform"></div><div id="brief"></div></div>
+      <button id="bfind" class="primary">Find clips</button>
+    </section>
+    <section class="card panel dangerzone">
+      <h3>When you're done</h3>
+      <button id="cleanup" class="danger" title="Your finished clips stay">Delete the long recording</button>
+      <button id="del" class="danger" title="Your finished clips stay">Remove from the list</button>
+    </section>
+  </main>
+  <script src="/static/common.js"></script>
+  <script src="/static/session.js"></script>
+</body>
+</html>

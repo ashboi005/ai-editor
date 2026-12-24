@@ -10,7 +10,7 @@ Auto-edits Hinglish tech/gaming Shorts:
 
 See [PLAN.md](PLAN.md) for the design.
 
-**Status:** M1–M6 are built. There are 51 tests (synthetic clips plus mocked APIs), and the full pipeline has run end to end with real keys on a Windows-TTS test voice. It still needs a run on a real recording of yours.
+**Status:** built and used on real recordings. The tests use synthetic clips and mocked APIs.
 
 ## Setup
 
@@ -32,12 +32,28 @@ uv run python -m editor serve
 
 By default it binds to the Predator's **Tailscale IP** (it waits up to a minute for Tailscale), so only your Tailscale devices can reach it. Open `http://<that-ip>:8000` on the Mac. Allow Python through the Windows firewall for private networks if asked.
 
-**Home page:**
-- Upload any number of files in order: talking clips, screen recordings, screenshots.
-- The music library: add tracks and set mood and energy.
-- Your jobs.
+**Home page:** choose what to make, then add files.
 
-**Processing** runs ingest → transcribe → clean → caption polish → plan (layouts, image cards, zooms, music, hook) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
+- **One video:** upload any number of files in order (talking clips, screen recordings, screenshots). They become one Short.
+- **Clips from a long recording:** upload a Discord call, stream or podcast (hours are fine). See [Clips mode](#clips-mode).
+- **How should it be edited?** The brief the AI follows:
+  - a free prompt, length, pace, zooms, pop-up images, music and its level
+  - caption style (highlight, pop-in, one word, plain), colour and size
+  - "Let me check the cut": stops after the cut, so you can fix it before images, zooms and music are added
+  - **Save as preset** / **Make default** keep your choices
+- **Suggestions** appear when you make the same change in 3 videos, or correct the same name in 2. They only apply if you accept.
+- The music library and your jobs.
+
+**Processing** runs ingest → transcribe → rule cleanup → **AI director** (reads the brief and the whole recording, decides what stays) → caption spelling (lighter model) → *optional stop to check the cut* → plan (layouts, image cards, zooms, music, 3 hooks) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
+
+### Clips mode
+
+1. Say how many clips you want (or let the AI decide, up to 5) and how long. Name a topic and length per clip if you like, and add anything else in the prompt.
+2. The recording is transcribed once, in 10-minute parts. The AI reads all of it and collects everything said about each topic, even when it is spread out.
+3. Each topic is cut out of the recording and becomes a video of its own, edited by the normal pipeline with your brief.
+4. The recording's page lists the clips, plus other topics it found that you can make with one click. **Look for more clips** searches again without uploading or transcribing again.
+
+The recording stays on disk until you delete it there, or 7 days without changes. Finished clips don't need it. Saving an upload briefly needs about twice the recording's size.
 
 **Editor:**
 
@@ -51,6 +67,9 @@ By default it binds to the Predator's **Tailscale IP** (it waits up to a minute 
 - **Your own images:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
 - **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
 - **Layouts:** change the type and media in place.
+- **Zooms** glide in and out by default. Impact, slow in, slow out and instant are there too.
+- **Captions & pace:** change the style, colour, size or pace at any time.
+- **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
 - **Ask AI:**
@@ -94,7 +113,8 @@ Without keys: `uv run python -m editor run samples/talk1_portrait.mp4 --fixture 
 ## Tuning
 
 Every threshold lives in `config/settings.toml`:
-- cleanup: gap tightening, retake similarity
+- cleanup: gap tightening per pace, retake similarity
+- AI director and caption models (`[director]`, `[caption_ai]`)
 - captions: font, size, colours
 - image search: per-overlay count, minimum size
 - AI review: backends, models, which fixes auto-apply

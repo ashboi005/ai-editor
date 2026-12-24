@@ -231,3 +231,17 @@ input[type=color] { width: 44px; height: 30px; padding: 2px; }
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); width: min(720px, 94vw); padding: 18px; }
 dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .row.end { justify-content: flex-end; margin-top: 14px; }
+
+/* ---- clips mode ---- */
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.mode { display: grid; gap: 2px; justify-items: start; text-align: left; white-space: normal; padding: 10px 12px; align-content: start; }
+.mode small { color: var(--muted); } .mode.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.files li.clips .role, .files li.clips .note { display: none; }
+#clipsform { display: grid; gap: 8px; } [data-rows] { display: grid; gap: 8px; }
+[data-add] { justify-self: start; }
+.fill { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .fill input { flex: 1; min-width: 180px; } .fill select { max-width: 100%; }
+.topics { display: grid; }
+.topic { display: flex; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); line-height: 1.45; } .topics .topic:first-child { border-top: 0; }
+.topic .side { display: grid; gap: 6px; justify-items: end; align-content: start; max-width: 220px; } .topic .pill { text-align: right; border-radius: 10px; }
+#notes .warn { margin: 8px 0; }
+@media (max-width: 640px) { .modes { grid-template-columns: 1fr; } .topic { flex-direction: column; } .topic .side { justify-items: start; } }

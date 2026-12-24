@@ -475,6 +475,7 @@ def ui_state(job: Job) -> dict:
     """Everything the editor page needs in one response."""
     status = job.status()
     out: dict = {"id": job.id, "status": status, "history": len(history.entries(job))}
+    out["brief"] = briefs.load(job).model_dump()
     if job.has("clips.json"):
         clips = job.load("clips.json", list[Clip])
         out["clips"] = [{"id": c.id, "name": Path(c.src).name, "role": c.role.value,
@@ -493,7 +494,6 @@ def ui_state(job: Job) -> dict:
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text,
                        "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace}
-        out["brief"] = briefs.load(job).model_dump()
         out["segments"] = [s.model_dump() for s in plan.segments]
         amap = load_assets(job)
 

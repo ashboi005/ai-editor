@@ -120,6 +120,15 @@ def process(job: Job, files: list[Path], *, fixture: Path | None = None, use_llm
         raise
 
 
+def process_ready(job: Job) -> dict:
+    """Edit a job whose clips and transcript are already there (a clip from a long recording)."""
+    try:
+        return _edit(job, job.load("clips.json", list[Clip]), job.load("transcript.json", Transcript), True, "preview", time.time())
+    except Exception as e:
+        job.set_status("error", message=str(e))
+        raise
+
+
 def redo(job: Job, *, use_llm: bool = True, quality: str = "preview", brief: briefs.Brief | None = None) -> dict:
     """Make the edit again from the saved clips and transcript with the current rules (no upload
     or transcription). One undo step brings the previous edit back."""

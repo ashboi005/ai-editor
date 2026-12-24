@@ -57,6 +57,7 @@ pad = 0.07
 use_agy = true
 agy_model = "gemini-helium-high"
 agy_timeout = 240
+topics_timeout = 420      # clips mode: finding topics in a recording of up to a few hours
 
 [caption_ai]
 # Spelling and casing of captions. The director already caught misheard words, so a light model does.

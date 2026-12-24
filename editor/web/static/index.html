@@ -16,15 +16,19 @@
   <main class="home">
     <section class="card" id="new">
       <h2>New Short</h2>
+      <div class="modes" role="radiogroup" aria-label="What to make">
+        <button type="button" class="mode on" data-mode="one" role="radio" aria-checked="true"><b>One video</b><small>Your takes and screenshots become one Short</small></button>
+        <button type="button" class="mode" data-mode="clips" role="radio" aria-checked="false"><b>Clips from a long recording</b><small>The AI finds topics in a Discord call or stream and makes a Short from each</small></button>
+      </div>
       <div id="drop" class="drop">
-        Drop talking clips, screen recordings and screenshots here, or
+        <span id="droptext">Drop talking clips, screen recordings and screenshots here, or</span>
         <label class="link">browse<input type="file" id="pick" multiple accept="video/*,image/*" hidden></label>
-        <div class="hint">Talking clips are joined in the order listed. Role "auto" detects speech.</div>
+        <div class="hint" id="drophint">Talking clips are joined in the order listed. Role "auto" detects speech.</div>
       </div>
       <ol id="files" class="files"></ol>
       <div class="row">
         <input id="name" placeholder="Name (optional)">
-        <label class="check"><input type="checkbox" id="usellm" checked> Use AI (cuts, captions, images)</label>
+        <label class="check" id="usellmbox"><input type="checkbox" id="usellm" checked> Use AI (cuts, captions, images)</label>
       </div>
       <div class="brief">
         <div class="tbar"><h3>How should it be edited?</h3>
@@ -35,6 +39,7 @@
             <button id="pdefault" title="Start with these choices every time">Make default</button>
           </span></div>
         <div id="suggest"></div>
+        <div id="clipsform" hidden></div>
         <div id="brief"></div>
       </div>
       <button id="go" class="primary" disabled>Upload &amp; edit</button>

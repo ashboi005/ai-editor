@@ -62,7 +62,7 @@ Without Tailscale the editor is only reachable on the PC itself. With it, it bin
 
 **Processing** runs ingest → transcribe → rule cleanup → **AI director** (reads the brief and the whole recording, decides what stays) → caption spelling (lighter model) → *optional stop to check the cut* → plan (layouts, image cards, zooms, music, 3 hooks) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
 
-**Several at once:** up to 3 videos are edited side by side (`parallel_videos`), with up to 3 Antigravity sessions (`agy_sessions`). Renders take turns because one uses most of the PC. Renders you ask for go ahead of waiting edits.
+**Several at once:** up to 5 videos are edited side by side (`parallel_videos`), sharing 3 Antigravity sessions (`agy_sessions`). Renders take turns because one uses most of the PC; meanwhile the other videos use the AI. Renders you ask for go ahead of waiting edits.
 
 ### Clips mode
 

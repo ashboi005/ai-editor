@@ -251,3 +251,33 @@ def test_restart_with_the_real_worker(session, monkeypatch):  # noqa: F811
     (broken.dir / "session.json").write_text("{")                  # one bad folder must not stop the app
     with TestClient(web.create_app(Worker(parallel=3), purge_enabled=False)):
         wait_for(lambda: len(edited) == 8 and session.status()["state"] == "ready")
+
+
+def test_ai_sessions_are_limited_but_a_person_never_waits(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from editor import agy
+    running, most, hold = [], [], threading.Event()
+
+    def run(args, cwd, **k):
+        running.append(cwd)
+        most.append(len(running))
+        if cwd.name != "me":
+            hold.wait(10)
+        running.remove(cwd)
+        return SimpleNamespace(returncode=0, stdout='{"a": 1}', stderr="")
+    monkeypatch.setattr(agy, "exe", lambda: "agy")
+    monkeypatch.setattr(agy, "subprocess", SimpleNamespace(run=run, DEVNULL=None, TimeoutExpired=TimeoutError))
+    agy._slots.cache_clear()
+
+    def ask(name, **k):
+        return agy.ask("p", "i", "c", {"required": ["a"]}, tmp_path / name, model="", timeout=5, **k)
+    ts = [threading.Thread(target=ask, args=(f"v{i}",)) for i in range(5)]
+    [t.start() for t in ts]
+    wait_for(lambda: len(running) == 3)
+    time.sleep(.1)
+    assert max(most) == 3
+    assert ask("me", urgent=True)[0] == {"a": 1}            # the AI box, while all sessions are taken
+    hold.set()
+    [t.join(10) for t in ts]
+    assert len(most) == 6 and not running

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, edits, history, llm
+from editor import agy, cast, edits, history, llm, people
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
@@ -27,7 +28,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
-       "caption_style", "pace", "unsupported"]
+       "caption_style", "pace", "show", "who", "name", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
 SCHEMA = {
@@ -63,11 +64,14 @@ Words:
 - pace: how much of the pauses between words stays in the whole video. text = relaxed | normal | snappy.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
-- frame: how a talk clip is framed. target = clip id, text = "fill" (crop) or "fitblur" (whole frame over blur).
+- frame: how a talk clip is framed. target = clip id, text = "fill" (crop) | "fitblur" (whole frame over blur) | "speaker" (cropped to whoever is talking; only when People are listed).
+- show: crop the picture to one person while words are spoken, whoever says them ("show Riya's reaction here"). ids = [first, last word id], target = person id | "all" (the whole picture, everyone) | "" (back to normal).
+- who: correct who says words ("this line is Riya, not Kabir"). ids = every word id, target = person id.
+- name: name a person ("person 2 is Rahul"). target = person id, text = the name.
 - layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words).
 - zoom: zoom the picture while words are spoken. ids = [first, last word id]. text = "<factor> <style>", target = where to zoom.
   factor: 1.1 subtle, 1.2 normal, 1.35 strong, up to 2.5 to crop in on a detail. style: smooth = glides in within half a second, holds, glides out (the default: use it unless something else is asked for) | impact = fast punch-in with energy ("impact zoom", "punch in", "zoom hard on this word") | slow_in = slow push in over the words | slow_out = starts close, slowly pulls out | cut = jumps in instantly and holds (only when asked for an instant/hard zoom, and for "crop to ...").
-  target: "" = the speaker's face | "center" | "top left", "bottom right" etc. | "x,y" = the point to bring to the middle, as fractions of the picture itself from its top left, e.g. "0.75,0.3" (look at the preview frames to find it; blurred bars around a landscape video don't count as picture). Works on the speaker and on screenshots/recordings shown on those words; the layout stays.
+  target: "" = the speaker's face | "find: <thing>" = anything visible in the picture, described in English so that it can't be mixed up ("find: the red car on the left"); software then looks for it and picks a fitting factor (use this whenever a thing is asked for; never say you can't see it) | a person id (p1, p2...) = that person's tile | "center" | "top left", "bottom right" etc. | "x,y" = the point to bring to the middle, as fractions of the picture itself from its top left, e.g. "0.75,0.3" (look at the preview frames to find it; blurred bars around a landscape video don't count as picture). Works on the speaker and on screenshots/recordings shown on those words; the layout stays.
   Impact zooms work best on 1-6 words, slow ones on a whole sentence. Requesting a zoom where one exists replaces it. Asked for several ("zoom on the important words"), choose the most emphatic moments, at most one every ~5 s.
 - remove_zoom: take zooms away. ids = [first, last word id] of the stretch; for "remove all zooms" use the first and last word id of the transcript. Screenshots and recordings stay on screen.
 - remove_layout: target = layout id (s1, s2...).
@@ -92,7 +96,7 @@ Takes: creators record the same line several times. "Lines as recorded" lists ev
 
 If the request says "this", "here" or "yeh wala", it means the selected words if there are any, else what plays at the playhead. Earlier messages show what "it" or "the other one" refers to. If it's truly unclear which part is meant, change nothing and ask one short question in reply.
 
-Transcript lines are: id<TAB>[clip]<TAB>t=<output seconds or CUT><TAB>caption text. Output seconds are positions in the current edit ("first 5 seconds" = kept words with t < 5).
+Transcript lines are: id<TAB>[clip, and who says it if known]<TAB>t=<output seconds or CUT><TAB>caption text. Output seconds are positions in the current edit ("first 5 seconds" = kept words with t < 5).
 
 Write all caption and hook text in Roman letters, never Devanagari.
 Fields that don't apply to an op: ids = [], text = "", target = "".
@@ -132,12 +136,18 @@ def _context(job: Job) -> str:
     plan = job.load("plan.json", EditPlan)
     placed = {p.word.id: p for p in place_words(words, plan.ranges)}
     amap = load_assets(job)
+    found = people.load(job)
+    folk = "\n".join(f"{i}: {n}" for i, n in people.names(job, found).items()) if found else "(not known; \"Find people\" on the page looks for them)"
+
+    def by(w) -> str:
+        return f"[{w.clip} {w.who}]" if w.who else f"[{w.clip}]"
     clip_lines = "\n".join(
         f"{c.id}: {c.role.value} frame={c.frame} {'landscape' if c.landscape else 'portrait'} "
         f"file={Path(c.src).name}" + (f" note={c.note}" if c.note else "") for c in clips)
     seg_lines = "\n".join(
         f"{s.id}: words {s.from_word}-{s.to_word} {s.layout}"
         + (f" media={s.media}" if s.media else "")
+        + (f" show={s.show}" if s.show else "")
         + (f" zoom={s.zoom:g} {s.zoom_style} at={s.zoom_at or 'face'}" if s.zoom > 1 else "")
         for s in plan.segments) or "(none)"
     ov_lines = "\n".join(
@@ -151,7 +161,7 @@ def _context(job: Job) -> str:
     library = "\n".join(f"- {t.file} (mood {t.mood}, energy {t.energy}, {t.duration:.0f}s)"
                         for t in music_mod.refresh()[:60]) or "(empty)"
     word_lines = "\n".join(
-        f"{w.id}\t[{w.clip}]\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'CUT'}\t{w.shown}"
+        f"{w.id}\t{by(w)}\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'CUT'}\t{w.shown}"
         for w in words)
     # Phrases of the raw recording, cut or not: this is where alternative takes are visible.
     state = {w.id: w for w in words}
@@ -161,9 +171,9 @@ def _context(job: Job) -> str:
         cut = [state[i] for i in ids if state[i].cut]
         how = ("KEPT" if not cut else f"CUT ({cut[0].reason})" if len(cut) == len(ids)
                else f"PARTLY CUT (words {', '.join(str(w.id) for w in cut)})")
-        lines.append(f"words {ids[0]}-{ids[-1]} [{ph.words[0].clip}] {how}: {' '.join(w.shown for w in ph.words)}")
+        lines.append(f"words {ids[0]}-{ids[-1]} {by(ph.words[0])} {how}: {' '.join(w.shown for w in ph.words)}")
     take_lines = "\n".join(lines)
-    return (f"Clips:\n{clip_lines}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
+    return (f"Clips:\n{clip_lines}\n\nPeople:\n{folk}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
             f"Music library:\n{library}\n\n"
             f"Captions: {plan.look.style} {plan.look.color} {plan.look.size}\nPace: {plan.pace}\n"
@@ -173,7 +183,8 @@ def _context(job: Job) -> str:
 
 def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
              media_ids: set[str] = frozenset(), still_ids: set[str] = frozenset(),
-             seg_ids: set[str] = frozenset(), ov_ids: set[str] = frozenset()) -> tuple[list[dict], list[str]]:
+             seg_ids: set[str] = frozenset(), ov_ids: set[str] = frozenset(),
+             person_ids: set[str] = frozenset()) -> tuple[list[dict], list[str]]:
     """Drop anything malformed. Returns (valid ops, notes about rejected/unsupported ones)."""
     good, notes = [], []
     for op in ops:
@@ -186,12 +197,21 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
         elif kind == "caption" and len(ids) == 1:
             # Empty text hides that word's caption (the audio stays).
             good.append({"op": kind, "ids": ids, "text": text})
-        elif kind == "frame" and target in clip_ids and text in FRAMES:
+        elif kind == "frame" and target in clip_ids and text in FRAMES and (text != "speaker" or person_ids):
             good.append({"op": kind, "target": target, "text": text})
         elif kind == "hook":
             good.append({"op": kind, "text": text})
         elif kind == "layout" and ids and text in LAYOUTS and (text == "face" or target in media_ids):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
+        elif kind == "show" and ids and (target in person_ids or target in ("", "all")):
+            good.append({"op": kind, "ids": [min(ids), max(ids)], "target": target})
+        elif kind == "who" and ids and target in person_ids:
+            good.append({"op": kind, "ids": ids, "target": target})
+        elif kind == "name" and text and target in person_ids:
+            good.append({"op": kind, "target": target, "text": text})
+        elif kind == "zoom" and ids and (target in person_ids or re.match(r"find:\s*\S", target, re.I)):
+            style = next((x for x in ZOOM_STYLES if x in text.lower().replace(" ", "_").replace("-", "_")), "smooth")
+            good.append({"op": kind, "ids": [min(ids), max(ids)], "target": target, "text": f"auto {style}"})
         elif kind == "zoom" and ids:
             m = re.search(r"\d+(\.\d+)?", text)
             if not m:
@@ -266,9 +286,20 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.set_layout(job, *op["ids"], text, media=target or None)
     elif kind == "zoom":
         factor, style = text.split()
+        if factor == "auto":
+            if op.get("missing"):
+                raise EditError(op["missing"])
+            cast.zoom_to(job, *op["ids"], box=op.get("box"), person="" if op.get("box") else target, style=style)
+            return
         edits.set_zoom(job, *op["ids"], float(factor), style, target)
     elif kind == "remove_zoom":
         edits.set_zoom(job, *op["ids"], 1.0)
+    elif kind == "show":
+        cast.show(job, *op["ids"], target)
+    elif kind == "who":
+        cast.assign(job, op["ids"], target)
+    elif kind == "name":
+        cast.rename(job, target, text)
     elif kind == "remove_layout":
         edits.remove_segment(job, target)
     elif kind == "add_image":
@@ -306,10 +337,22 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.set_music(job, volume_db=vol)
 
 
+def look_up(job: Job, ops: list[dict]) -> None:
+    """Find the things zooms ask for in the picture, before anything is changed or locked."""
+    def one(op: dict) -> None:
+        try:
+            op["box"] = list(cast.look_for(job, op["target"].split(":", 1)[1], *op["ids"]))
+        except EditError as e:
+            op["missing"] = str(e)
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, [o for o in ops if o["op"] == "zoom" and o["target"].lower().startswith("find:")]))
+
+
 def apply_ops(job: Job, ops: list[dict], label: str) -> list[str]:
     """Apply validated ops as ONE undo step. Returns notes for ops that couldn't be applied
     (e.g. no usable images found); the rest still go through."""
     notes: list[str] = []
+    look_up(job, ops)
     with job.lock, history.batch(job, label):
         word_ops = [o for o in ops if o["op"] in WORD_OPS]
         if word_ops:
@@ -439,7 +482,8 @@ def ai_edit(job: Job, prompt: str, selected: list[int] = (), playhead: float | N
         data.get("ops", []), {w.id for w in words}, {c.id for c in clips},
         media_ids={c.id for c in clips if c.role != Role.talk},
         still_ids={c.id for c in clips if c.role == Role.still},
-        seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays})
+        seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays},
+        person_ids={p.id for p in (people.load(job) or people.People()).people})
     if plan.language:
         notes += ["This video only gets captions, so nothing else can change."] * any(o["op"] not in CAPTION_OPS for o in ops)
         ops = [o for o in ops if o["op"] in CAPTION_OPS]

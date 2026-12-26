@@ -91,7 +91,11 @@ def _check_required(data: dict, schema: dict) -> None:
         raise ValueError(f"LLM JSON missing keys: {missing}")
 
 
-def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: dict, name: str) -> tuple[dict, str]:
+_spent: dict[str, float] = {}     # model -> when it may be asked again; free quotas run out for the day
+
+
+def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: dict, name: str,
+                  models: list[str] | None = None, timeout: float | None = None) -> tuple[dict, str]:
     """One request with images to Gemini's API, trying the [review] gemini_models in order.
     `content` is (text, JPEG bytes or None) in reading order."""
     import base64
@@ -108,8 +112,8 @@ def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: 
             parts.append({"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}})
     errors = []
-    for model in c.get("gemini_models", ["gemini-3-flash-preview", "gemini-flash-latest",
-                                             "gemini-3.1-flash-lite"]):
+    models = models or c.get("gemini_models", ["gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.1-flash-lite"])
+    for model in [m for m in models if _spent.get(m, 0) < time.time()] or models:
         if errors and len(errors) > 1 and "timed out" in errors[-1].lower() and "timed out" in errors[-2].lower():
             break  # network trouble, not model trouble: stop burning time
         for attempt in range(2):
@@ -117,7 +121,7 @@ def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: 
                 r = httpx.post(
                     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                     headers={"Authorization": f"Bearer {key}"},
-                    timeout=float(c.get("gemini_timeout", 90)),
+                    timeout=timeout or float(c.get("gemini_timeout", 90)),
                     json={"model": model, "temperature": 0.2,
                           **({"reasoning_effort": c.get("gemini_reasoning", "low")}
                              if c.get("gemini_reasoning", "low") else {}),
@@ -128,6 +132,11 @@ def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: 
             except httpx.HTTPError as e:
                 log.warning("Gemini %s failed: %r", model, e)
                 errors.append(f"{model}: {e!r}")
+                break
+            if r.status_code == 429 and "current quota" in r.text:
+                _spent[model] = time.time() + 600
+                log.warning("Gemini %s: quota used up, trying the next model", model)
+                errors.append(f"{model}: quota used up")
                 break
             if r.status_code in (429, 500, 503) and attempt == 0:
                 time.sleep(4)

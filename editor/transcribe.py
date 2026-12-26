@@ -28,25 +28,30 @@ class TranscribeError(RuntimeError):
     pass
 
 
-def deepgram(audio: Path, keyterms: list[str]) -> list[dict]:
+def _listen(audio: Path, params: list[tuple[str, str]]) -> list[dict]:
     key = secret("DEEPGRAM_API_KEY")
     if not key:
         raise TranscribeError("DEEPGRAM_API_KEY is not set")
     t = settings().transcribe
-    params: list[tuple[str, str]] = [
-        ("model", t.deepgram_model), ("language", t.language), ("smart_format", "true"),
-        ("filler_words", "true"), ("utterances", "true"),
-    ]
-    params += [("keyterm", k) for k in keyterms[:50]]
+    params = [("model", t.deepgram_model), ("language", t.language), ("smart_format", "true"), ("filler_words", "true"), *params]
     with open(audio, "rb") as f:
         r = httpx.post("https://api.deepgram.com/v1/listen", params=params, content=f.read(),
                        headers={"Authorization": f"Token {key}", "Content-Type": "audio/flac"},
                        timeout=300)
     if r.status_code != 200:
         raise TranscribeError(f"Deepgram {r.status_code}: {r.text[:300]}")
-    alt = r.json()["results"]["channels"][0]["alternatives"][0]
+    return r.json()["results"]["channels"][0]["alternatives"][0].get("words", [])
+
+
+def deepgram(audio: Path, keyterms: list[str]) -> list[dict]:
     return [{"text": w.get("punctuated_word") or w["word"], "start": w["start"], "end": w["end"],
-             "conf": w.get("confidence", 1.0)} for w in alt.get("words", [])]
+             "conf": w.get("confidence", 1.0)}
+            for w in _listen(audio, [("utterances", "true"), *(("keyterm", k) for k in keyterms[:50])])]
+
+
+def speakers(audio: Path) -> list[tuple[float, float, int]]:
+    """(start, end, number of the voice) for every word heard."""
+    return [(w["start"], w["end"], int(w.get("speaker") or 0)) for w in _listen(audio, [("diarize", "true")])]
 
 
 def groq_whisper(audio: Path, keyterms: list[str]) -> list[dict]:

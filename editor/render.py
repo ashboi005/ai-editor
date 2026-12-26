@@ -20,13 +20,13 @@ from pathlib import Path
 
 from PIL import Image
 
-from editor import cards, faces, ff, loudness
+from editor import cards, faces, ff, loudness, people
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Overlay, Range, Role, Word
-from editor.timeline import Piece, Placed, overlay_window, pieces, place_words, total
+from editor.timeline import Piece, Placed, overlay_window, place_words, total
 from editor.zoom import Zoom
 
 SPLIT_TOP = zooming.SPLIT_TOP
@@ -74,7 +74,7 @@ class Graph:
 def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = None, fps: int = 30) -> str:
     """Fit stream `src` into w x h. mode: fill (crop) | fitblur (letterbox over blur). Returns label."""
     out = g.label("fr")
-    if mode == "fitblur":
+    if mode != "fill":      # "speaker" without a known speaker shows the whole picture
         bg, fg, bgb, fgs = (g.label(x) for x in ("bg", "fg", "bgb", "fgs"))
         bw, bh = _even(w / 4), _even(h / 4)
         g.add(f"[{src}]split=2[{bg}][{fg}]")
@@ -89,6 +89,24 @@ def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = Non
         g.add(f"[{out}]format=yuv420p,{zoom.filters(w, h, fps)},setsar=1[{zoomed}]")
         return zoomed
     return out
+
+
+def talk_area(layout: str, W: int, H: int) -> tuple[int, int]:
+    """The part of the frame the talk clip gets."""
+    if layout == "split":
+        return W, H - _even(H * SPLIT_TOP)
+    return (_even(W * BUBBLE_SIZE),) * 2 if layout == "bubble" else (W, H)
+
+
+def talk_frame(g: Graph, src: str, w: int, h: int, clip: Clip, p: Piece, W: int, mode: str, zoom: Zoom | None = None,
+               fps: int = 30) -> str:
+    """frame() for the talk clip: only the part that's shown (the person talking), if there is one."""
+    if p.view is not None:
+        (x, y, cw, ch), mode = p.view.crop(clip, w, h, W)
+        cut = g.label("cr")
+        g.add(f"[{src}]crop={cw}:{ch}:{x}:{y}[{cut}]")
+        src = cut
+    return frame(g, src, w, h, mode, zoom, fps)
 
 
 def _media_mode(clip: Clip) -> str:
@@ -143,7 +161,7 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
     by_id = {c.id: c for c in clips}
     assets = assets or {}
     placed = place_words(words, plan.ranges)
-    ps = pieces(plan.ranges, plan.segments, placed, fps)
+    ps = people.pieces(job, clips, plan, placed, fps)
     length = round(total(plan.ranges) * fps) / fps
     fade = settings().clean.cut_fade
     g = Graph()
@@ -239,18 +257,18 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
             g.add(f"[{talk_v[i]}]trim=start={p.src_start:.4f}:duration={p.duration:.4f},"
                   f"setpts=PTS-STARTPTS[{tv}]")
         if lay == "face":
-            v = frame(g, tv, W, H, talk.frame, zoom, fps)
+            v = talk_frame(g, tv, W, H, talk, p, W, talk.frame, zoom, fps)
         elif lay == "cutaway":
             v = frame(g, media_v[i], W, H, _media_mode(media_clip(p)), zoom, fps)
         elif lay == "split":
             ht = _even(H * SPLIT_TOP)
             top = frame(g, media_v[i], W, ht, "fitblur", zoom, fps)
-            bot = frame(g, tv, W, H - ht, "fill")
+            bot = talk_frame(g, tv, W, H - ht, talk, p, W, "fill")
             v = g.label("sp")
             g.add(f"[{top}][{bot}]vstack=inputs=2[{v}]")
         else:  # bubble
             bg = frame(g, media_v[i], W, H, "fitblur", zoom, fps)
-            face = frame(g, tv, D, D, "fill")
+            face = talk_frame(g, tv, D, D, talk, p, W, "fill")
             mask_png = cards.circle_mask(D, cards_dir / f"mask_{D}.png")
             ring_png = cards.ring(D, max(3, D // 60), cards_dir / f"ring_{D}.png")
             mi = g.inp("-loop", "1", "-framerate", str(fps), "-t", f"{p.duration + 0.1:.3f}", "-i",

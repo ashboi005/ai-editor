@@ -102,18 +102,25 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
 - **Layouts:** change the type and media in place.
 - **Zooms** glide in and out by default. Impact, slow in, slow out and instant are there too.
+- **People** (calls and podcasts):
+  - **Find people** sees who is talking (the green border in a Discord call, otherwise the voices) and writes it next to the words. New call videos do this by themselves; without a border, press the button.
+  - *Crop to whoever is talking* cuts the picture to that person's tile. Turns under about a second don't move it. Record in Discord's grid view if you can: the small tiles under a big one are blurry when enlarged.
+  - Names are read from the tiles when they show, and shared between clips of one recording. Type one yourself, or give two people the same name to make them one.
+  - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
+  - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
+- **Zoom on anything:** select words and write what to zoom on ("the red car"), or press **Draw a box** and drag around it. The zoom goes to one spot, it doesn't follow something that moves.
 - **Captions & pace:** change the style, colour, size or pace at any time.
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
-  - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "saare zooms hata do"
+  - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "zoom on the red car", "yahan Riya ka reaction dikhao", "ye line Riya ne boli", "saare zooms hata do"
   - it knows every take, including the cut ones: "I said the setup line three times, keep the second one"
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
 - Changes are saved at once but nothing renders by itself. Make as many as you like, then press **Update preview** in the bar at the bottom.
 - **Render final** gives the 1080×1920 MP4.
-- **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked.
+- **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked. Cuts where the talking person changes are in it; the crop to them and zooms are not.
 - **Delete** next to a video on the home page removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
 - **Delete media** on a video's page only removes the big files and keeps the edit history. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
 

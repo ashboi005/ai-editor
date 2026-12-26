@@ -81,9 +81,15 @@ def _track(job: Job, clip: Clip) -> list[tuple[float, Box]]:
     return [(t, tuple(b)) for t, b in cache[clip.id]]
 
 
-def to_output(box: Box, clip: Clip, zoom: float, W: int, H: int) -> Box:
-    """Clip fractions -> output pixels, following render.frame() (centred crop or letterbox)."""
-    fit = min if clip.frame == "fitblur" else max
+def to_output(box: Box, clip: Clip, zoom: float, W: int, H: int, view=None) -> Box:
+    """Clip fractions -> output pixels, following render.frame() (centred crop or letterbox).
+    view: the part of the clip that is shown (people.View), if it isn't all of it."""
+    if view is not None:
+        (x, y, w, h), mode = view.crop(clip, W, H, W)
+        k = (max if mode == "fill" else min)(W / w, H / h) * zoom
+        dx, dy = (W - w * k) / 2 - x * k, (H - h * k) / 2 - y * k
+        return tuple(v * s * k + d for v, s, d in zip(box, (clip.width, clip.height) * 2, (dx, dy) * 2))
+    fit = max if clip.frame == "fill" else min
     k = fit(W * zoom / clip.width, H * zoom / clip.height)
     dx, dy = (W - clip.width * k) / 2, (H - clip.height * k) / 2
     return (box[0] * clip.width * k + dx, box[1] * clip.height * k + dy,
@@ -111,6 +117,12 @@ def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: 
         if b <= a or (p.seg and p.seg.layout != "face"):
             continue
         clip = clips[p.clip]
+        move = for_segment(job, p.seg, pieces, clips, W, H, 30)
+        if p.view is not None:
+            f = p.view.face
+            here = [to_output((f[0] - f[2] / 2, f[1] - f[3] / 2, f[0] + f[2] / 2, f[1] + f[3] / 2), clip, 1.0, W, H, p.view)] if f else []
+            boxes += here + [move.box(b, W, H) for b in here] if move else here
+            continue
         s0, s1 = p.src_start + a - p.out_start, p.src_start + b - p.out_start
         seen = track(job, clip)
         hits = [x for t, x in seen if s0 - 0.5 <= t <= s1 + 0.5]
@@ -118,7 +130,6 @@ def head(job: Job, clips: dict[str, Clip], pieces, start: float, end: float, W: 
             near = [(min(abs(t - s0), abs(t - s1)), x) for t, x in seen]
             hits = [x for d, x in near if d <= NEAR_S] or usual(near)
         here = [to_output(x, clip, 1.0, W, H) for x in hits]
-        move = for_segment(job, p.seg, pieces, clips, W, H, 30)
         # Zoomed: stay clear of the head at full zoom, and before the move gets there.
         boxes += here + [move.box(b, W, H) for b in here] if move and move.style != "cut" else \
             [move.box(b, W, H) for b in here] if move else here

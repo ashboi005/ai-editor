@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import edits, export, llm, purge, sessions, subtitles, timeview
+from editor import cast, edits, export, llm, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -97,6 +97,28 @@ class ZoomBody(BaseModel):
     zoom: float = 1.2       # 1.0 removes zooms on these words
     style: str = "impact"
     at: str = ""            # "" = the face, or "center", "top left", "0.7,0.3"
+    # Instead of zoom and at: find it, and zoom in as far as it takes.
+    find: str = Field(default="", max_length=200)                       # "the red car"
+    person: str = ""
+    box: list[float] | None = Field(default=None, min_length=4, max_length=4)   # x, y, width, height as fractions
+
+
+class WhoBody(BaseModel):
+    ids: list[int]
+    person: str             # an id, or "new"
+    name: str = Field(default="", max_length=60)
+
+
+class PersonBody(BaseModel):
+    name: str | None = Field(default=None, max_length=60)
+    clip: str | None = None             # with box: where they are in this clip (no box = automatic again)
+    box: list[float] | None = Field(default=None, min_length=4, max_length=4)
+
+
+class ShowBody(BaseModel):
+    from_word: int
+    to_word: int
+    show: str = ""          # a person's id, "all", or "" = whoever talks
 
 
 class SpanBody(BaseModel):
@@ -646,7 +668,32 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/zoom")
     def post_zoom(job_id: str, body: ZoomBody):
+        if body.find.strip() or body.box or body.person:
+            return edit(full_edit(job_id), cast.zoom_to, body.from_word, body.to_word, box=body.box, what=body.find,
+                        person=body.person, style=body.style)
         return edit(full_edit(job_id), edits.set_zoom, body.from_word, body.to_word, body.zoom, body.style, body.at)
+
+    # ---- people ----------------------------------------------------------------------------
+    @app.post("/api/jobs/{job_id}/people")
+    def post_people(job_id: str):
+        job = full_edit(job_id)
+        if job.status().get("state") in ("queued", "processing"):
+            raise HTTPException(409, "This video is still being edited.")
+        return edit(job, cast.find)
+
+    @app.post("/api/jobs/{job_id}/who")
+    def post_who(job_id: str, body: WhoBody):
+        return edit(full_edit(job_id), cast.assign, body.ids, body.person, body.name)
+
+    @app.post("/api/jobs/{job_id}/people/{pid}")
+    def post_person(job_id: str, pid: str, body: PersonBody):
+        if body.clip:
+            return edit(full_edit(job_id), cast.place, pid, body.clip, body.box)
+        return edit(full_edit(job_id), cast.rename, pid, body.name or "")
+
+    @app.post("/api/jobs/{job_id}/show")
+    def post_show(job_id: str, body: ShowBody):
+        return edit(full_edit(job_id), cast.show, body.from_word, body.to_word, body.show)
 
     @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
     def delete_segment(job_id: str, seg_id: str):

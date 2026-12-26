@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from editor import agy, cuts, director, faces, history, llm, loudness, music, polish, ff
+from editor import agy, cuts, director, faces, history, llm, loudness, music, people, polish, ff
 from editor import brief as briefs
 from editor import captions as cap
 from editor import plan as visual
@@ -75,9 +75,16 @@ def load_assets(job: Job) -> dict[str, Asset]:
     return {a.id: a for a in job.load("assets.json", list[Asset])}
 
 
-def looks(clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
+def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str:
     """Fingerprint of everything a render shows (undoing back to it gives the same one)."""
-    parts = [plan.model_dump_json(exclude={"version", "hook_options"}), *(x.model_dump_json() for x in [*clips, *words])]
+    # Fields that came later are left out while unused, or every older preview would count as outdated.
+    # Who says a word only shows if the picture follows them: that is what the views say.
+    unused = {"segments": {i: {"show"} for i, s in enumerate(plan.segments) if s.show is None}}
+    parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),
+             *(c.model_dump_json() for c in clips), *(w.model_dump_json(exclude={"who"}) for w in words)]
+    fps = settings().video.fps
+    seen = people.views(job, clips, plan.segments, place_words(words, plan.ranges), total(plan.ranges), fps)
+    parts += [f"{s.start} {s.end} {s.view}" for s in seen if s.view]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()
 
 
@@ -105,7 +112,7 @@ def render_job(job: Job, quality: str = "preview") -> Path:
         write_captions(job)
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
-    seen = {"version": plan.version, "looks": looks(clips, words, plan),
+    seen = {"version": plan.version, "looks": looks(job, clips, words, plan),
             "ranges": [r.model_dump() for r in plan.ranges]}
     name = f"{quality}_v{plan.version}_{int(time.time() * 1000) % 10**8}.mp4"
     st = job.status()
@@ -228,6 +235,7 @@ def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> 
     loud = loudness.load(job, clips)
     loudness.tighten_words(transcript.words, loud)
     words = clean(transcript.words)
+    seen = people.prepare(job, clips, words)
 
     keep_together: list[list[int]] = []
     llm_used, directed = None, {}
@@ -249,6 +257,8 @@ def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> 
         log.warning("No LLM API key configured; skipping the AI passes.")
     for w in words:
         w.maybe = None
+    if (found := seen()) is not None:
+        people.apply(job, clips, words, *found)
     job.save("words.json", words)
     plan = plan_from_words(job, clips, words, keep_together, fresh=True)
     return {

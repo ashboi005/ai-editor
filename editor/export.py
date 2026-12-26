@@ -18,13 +18,13 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
-from editor import cards, loudness
+from editor import cards, loudness, people
 from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
 from editor.models import Asset, Clip, EditPlan, Word
 from editor.pipeline import latest_output, load_assets, write_captions
-from editor.timeline import overlay_window, pieces, place_words, total
+from editor.timeline import overlay_window, place_words, total
 
 
 def _url(p: Path) -> str:
@@ -83,7 +83,7 @@ def build_xml(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
     by_id = {c.id: c for c in clips}
     placed = place_words(words, plan.ranges)
     length = total(plan.ranges)
-    ps = pieces(plan.ranges, plan.segments, placed, fps)
+    ps = people.pieces(job, clips, plan, placed, fps)
     x = XmlBuilder(fps, W, H)
     F = lambda s: int(round(s * fps))  # noqa: E731
 

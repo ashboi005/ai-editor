@@ -323,3 +323,13 @@ body.tl #tl { flex: 1; min-height: 0; display: grid; gap: 10px 12px; padding: 12
 #pending[hidden], body.tl #pending { display: none; }
 #pending button { white-space: nowrap; }
 body:has(#pending:not([hidden])) main.editor { padding-bottom: 84px; }
+
+/* ---- people ---- */
+.person { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto; gap: 8px; align-items: center; margin: 8px 0; font-size: 13px; }
+.person img, .person .nopic { width: 48px; height: 28px; object-fit: cover; border-radius: 4px; border: 2px solid var(--pc); box-sizing: content-box; }
+.person .nopic { display: grid; place-items: center; color: var(--pc); background: var(--panel-2); }
+.person input { min-width: 0; width: 100%; box-sizing: border-box; } .person a { color: var(--muted); } .person button { padding: 4px 9px; } .person button.want { border-color: var(--accent); color: var(--accent); }
+.whotag { font-size: 11px; font-weight: 600; color: var(--pc); border: 1px solid var(--pc); border-radius: 9px; padding: 1px 7px; margin: 0 3px 0 6px; white-space: nowrap; vertical-align: 1px; }
+#zwhat { width: 200px; max-width: 100%; }
+#ldraw { position: absolute; inset: 0; z-index: 8; cursor: crosshair; touch-action: none; } #ldraw i { position: absolute; border: 2px solid var(--accent); background: rgba(255, 212, 0, .16); box-sizing: border-box; }
+.stage .vstate { z-index: 9; }

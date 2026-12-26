@@ -164,6 +164,13 @@ frames = 8          # evenly spaced frames, plus one per layout / image card
 max_frames = 14
 frame_width = 360
 
+[people]
+# Discord calls: read who is talking from the green border, and crop to them.
+find = true
+follow = true
+# "Zoom on the red car": someone is waiting, so quick models first.
+find_models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+
 [web]
 # "auto" = this machine's Tailscale IP (falls back to 127.0.0.1). Use "0.0.0.0" to allow your LAN too.
 host = "auto"

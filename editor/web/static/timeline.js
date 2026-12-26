@@ -127,22 +127,48 @@ const TL = (() => {
       else if (z.style === "slow_out") k = 1 - n / Math.max(1, last);
       return 1 + (z.z - 1) * k;
     }
-    const blur = (cam, el, w, h, ratio) => {
+    // How the source picture lies on the screen at this moment: position and size as fractions of
+    // the area it is shown in, and the part of it that is visible (source pixels).
+    function lie(cw, ch, aw, ah, fit, v) {
+      const s = v || { x: 0, y: 0, w: cw, h: ch }, k = (fit ? Math.min : Math.max)(aw / s.w, ah / s.h);
+      return { l: ((aw - s.w * k) / 2 - s.x * k) / aw, t: ((ah - s.h * k) / 2 - s.y * k) / ah, w: cw * k / aw, h: ch * k / ah, s };
+    }
+    const LAID = ["left", "top", "right", "bottom", "width", "height", "objectFit", "clipPath"];
+    function crop(el, cam, c, v) {
+      const key = v ? [v.x, v.y, v.w, v.h, v.fit, cam.clientWidth, cam.clientHeight].join() : "";
+      if ((el.dataset.view || "") === key) return;
+      el.dataset.view = key;
+      if (!v) { LAID.forEach(k => { el.style[k] = ""; }); return; }
+      const g = lie(c.w, c.h, cam.clientWidth, cam.clientHeight, v.fit, v), pc = x => (x * 100).toFixed(3) + "%";
+      Object.assign(el.style, { left: pc(g.l), top: pc(g.t), right: "auto", bottom: "auto", width: pc(g.w), height: pc(g.h), objectFit: "fill",
+        clipPath: `inset(${pc(v.y / c.h)} ${pc(1 - (v.x + v.w) / c.w)} ${pc(1 - (v.y + v.h) / c.h)} ${pc(v.x / c.w)})` });
+    }
+    const viewAt = v => drawing?.whole ? null : D.views.find(x => v >= x.t - 1e-4 && v < x.te - 1e-4);
+    const blur = (cam, el, w, h, ratio, s) => {
       const c = cam.querySelector("canvas"), g = c.getContext("2d");
       c.height = Math.round(36 / ratio);
       if (!w || !h) return;
+      if (s) {       // only this part of the picture
+        const m = Math.max(c.width / s.w, c.height / s.h);
+        try { g.drawImage(el, s.x, s.y, s.w, s.h, (c.width - s.w * m) / 2, (c.height - s.h * m) / 2, s.w * m, s.h * m); } catch { /* not loaded yet */ }
+        return;
+      }
       const k = Math.max(c.width / w, c.height / h);
       try { g.drawImage(el, (c.width - w * k) / 2, (c.height - h * k) / 2, w * k, h * k); } catch { /* not loaded yet */ }
     };
     function paint() {
       if (!D?.runs.length || !on) return;
       const seg = D.segs.find(s => t >= s.t - 1e-4 && t < s.te - 1e-4), mc = seg && D.clips[seg.media];
-      const lay = mc ? seg.layout : "face", talk = D.clips[D.runs[i].clip];
+      const lay = mc && !drawing?.whole ? seg.layout : "face", talk = D.clips[D.runs[i].clip];
       stage.dataset.lay = lay;
-      const fit = lay === "face" && talk.frame === "fitblur";
-      cams.face.classList.toggle("fit", fit);
-      if (fit) blur(cams.face, A, A.videoWidth, A.videoHeight, 9 / 16);
-      const z = seg?.zoom ? level(seg.zoom, Math.round((t - seg.t) * D.fps)) : 1;
+      const v = viewAt(t), fit = v ? v.fit : drawing?.whole || (lay === "face" && talk.frame !== "fill");
+      cams.face.classList.toggle("fit", !!fit);
+      crop(A, cams.face, talk, v);
+      if (fit) {
+        const m = v && A.videoWidth / talk.w;
+        blur(cams.face, A, A.videoWidth, A.videoHeight, cams.face.clientWidth / cams.face.clientHeight || 9 / 16, v && { x: v.x * m, y: v.y * m, w: v.w * m, h: v.h * m });
+      }
+      const z = drawing ? 1 : seg?.zoom ? level(seg.zoom, Math.round((t - seg.t) * D.fps)) : 1;
       const aim = seg?.zoom ? `${seg.zoom.fx * 100}% ${seg.zoom.fy * 100}%` : "50% 50%";
       for (const [k, cam] of Object.entries(cams)) {
         const mine = (k === "face") === (lay === "face");
@@ -199,7 +225,36 @@ const TL = (() => {
       layer.replaceChildren(...Object.values(cardEls));
       if (!D.music) music.pause();
     }
-    return { seek, play, pause, toggle: () => playing ? pause() : play(), audition, peek, srcOf, outOf, setup, level, paint,
+    // ---- drawing a box on the picture: where to zoom, or where someone is
+    let drawing = null;
+    const sheet = $("#ldraw"), mark = sheet.firstElementChild;
+    function draw(o) {
+      pause(); drawing = { ...o, a: null }; sheet.hidden = false; mark.hidden = true; $("#lstate").textContent = o.text; paint();
+    }
+    function stopDraw() { if (!drawing) return; drawing = null; sheet.hidden = true; $("#lstate").textContent = ""; paint(); }
+    // Where a point of the stage is in the source picture, as fractions of it.
+    function source(x, y) {
+      const seg = drawing.whole ? null : D.segs.find(s => t >= s.t - 1e-4 && t < s.te - 1e-4), mc = seg && seg.layout !== "face" && D.clips[seg.media];
+      const W = stage.clientWidth, H = stage.clientHeight, ah = mc && seg.layout === "split" ? H * 0.55 : H;
+      const c = mc || D.clips[D.runs[i].clip], v = mc ? null : viewAt(t);
+      const g = lie(c.w, c.h, W, ah, mc ? seg.layout !== "cutaway" || c.frame === "fitblur" : v ? v.fit : drawing.whole || c.frame !== "fill", v), s = g.s;
+      return [clamp((x / W - g.l) / g.w, s.x / c.w, (s.x + s.w) / c.w), clamp((y / ah - g.t) / g.h, s.y / c.h, (s.y + s.h) / c.h)];
+    }
+    const spot = e => { const r = stage.getBoundingClientRect(); return [clamp(e.clientX - r.left, 0, r.width), clamp(e.clientY - r.top, 0, r.height)]; };
+    sheet.addEventListener("pointerdown", e => { if (!drawing || e.button) return; e.preventDefault(); drawing.a = drawing.b = spot(e); try { sheet.setPointerCapture(e.pointerId); } catch { /* gone */ } });
+    sheet.addEventListener("pointermove", e => {
+      if (!drawing?.a) return;
+      const [x, y] = drawing.a, [p, q] = drawing.b = spot(e);
+      mark.hidden = false; mark.style.cssText = `left:${Math.min(x, p)}px;top:${Math.min(y, q)}px;width:${Math.abs(p - x)}px;height:${Math.abs(q - y)}px`;
+    });
+    sheet.addEventListener("pointerup", () => {
+      if (!drawing?.a) return;
+      const { a, b, done } = drawing;
+      if (Math.abs(a[0] - b[0]) < 6 || Math.abs(a[1] - b[1]) < 6) { drawing.a = null; mark.hidden = true; return; }   // a click, not a box
+      const p = source(Math.min(a[0], b[0]), Math.min(a[1], b[1])), q = source(Math.max(a[0], b[0]), Math.max(a[1], b[1])), clip = D.runs[i].clip;
+      stopDraw(); done([p[0], p[1], q[0] - p[0], q[1] - p[1]], clip);
+    });
+    return { draw, stopDraw, get drawing() { return !!drawing; }, seek, play, pause, toggle: () => playing ? pause() : play(), audition, peek, srcOf, outOf, setup, level, paint,
              get t() { return t; }, get playing() { return playing; } };
   })();
 
@@ -246,6 +301,26 @@ const TL = (() => {
   const blockBy = p => D.blocks.find(b => b.clip === p.clip && (near(b.s, p.s) || near(b.e, p.e)));
   const gapBy = p => findGaps().find(g => g.clip === p.clip && near(g.s, p.s) && near(g.e, p.e));
   const wordsIn = (clip, a, b) => S.words.filter(w => w.clip === clip && D.src[w.id] && (D.src[w.id][0] + D.src[w.id][1]) / 2 >= a && (D.src[w.id][0] + D.src[w.id][1]) / 2 < b);
+  // ---------------------------------------------------------------- zooming on things, marking people
+  async function ready() { if (!on) { show(true); await load(); } return on && !!D?.runs.length; }
+  async function drawZoom(ids, style = "smooth") {
+    if (!await ready()) return;
+    ids = ids.filter(i => S.words[i] && !S.words[i].cut);
+    if (!ids.length) return;
+    const a = S.words[ids[0]], z = S.words[ids[ids.length - 1]];
+    if (P.t < a.t || P.t > z.te) P.seek((a.t + z.te) / 2);
+    P.draw({ text: "Drag a box around what to zoom in on. Esc cancels.", done: async box => {
+      const r = await post("/zoom", { from_word: ids[0], to_word: ids[ids.length - 1], style, box });
+      const s = r && S.segments.find(s => s.from_word <= ids[0] && s.to_word >= ids[0]);
+      if (s) choose({ type: "seg", id: s.id }, spanWords(s.from_word, s.to_word));
+    } });
+  }
+  async function drawPlace(pid) {
+    if (!await ready()) return;
+    const w = kept.find(w => w.who === pid);
+    if (w) P.seek(w.t + 0.05);
+    P.draw({ whole: true, text: `Drag a box around ${personName(pid)}. Esc cancels.`, done: (box, clip) => post(`/people/${encodeURIComponent(pid)}`, { clip, box }) });
+  }
   const say = (ws, max = 14) => ws.slice(0, max).map(w => w.display || w.text).join(" ") + (ws.length > max ? " …" : "");
 
   function findGaps() {
@@ -280,7 +355,7 @@ const TL = (() => {
     $("#lruler").innerHTML = ticks;
     const H = '<i class="h l" data-edge="l"></i><i class="h r" data-edge="r"></i>';
     $("#lzoom").innerHTML = D.segs.map(s => {
-      const src = S.segments.find(x => x.id === s.id), name = s.layout === "face" ? "" : LAYOUT_NAMES[s.layout] + " ";
+      const src = S.segments.find(x => x.id === s.id), name = (s.layout === "face" ? "" : LAYOUT_NAMES[s.layout] + " ") + (src.show ? `shows ${personName(src.show)} ` : "");
       return `<div class="ti l-${s.layout}" data-seg="${esc(s.id)}" style="${at(s.t, s.te)}" title="${esc(name + (s.zoom ? `zoom ×${s.zoom.z.toFixed(2)}, ${ZOOM_NAMES[s.zoom.style]}` : ""))}">
         ${s.zoom ? curve(s.zoom, (s.te - s.t) * px) : ""}<b>${esc(name)}${s.zoom ? "×" + src.zoom.toFixed(2) : ""}</b>${H}</div>`;
     }).join("");
@@ -401,13 +476,15 @@ const TL = (() => {
         <p class="muted small">To bring back only some of it, drag the edge of the piece next to it.</p>`;
     } else if (p.type === "seg") {
       const s = S.segments.find(x => x.id === p.id);
-      h = `<h4>${s.layout === "face" ? "Zoom" : "Layout"} <span class="muted">“${esc(wordsText(s.from_word, s.to_word))}”</span></h4>
+      const only = s.show && s.zoom <= 1 && s.layout === "face";
+      h = `<h4>${only ? `Shows ${esc(personName(s.show))}` : s.layout === "face" ? "Zoom" : "Layout"} <span class="muted">“${esc(wordsText(s.from_word, s.to_word))}”</span></h4>
         ${s.layout === "face" ? "" : segRow(s)}
         <div class="row wrap"><label class="chk">Moves <select data-z="style">${Object.entries(ZOOM_NAMES).map(([k, v]) => `<option value="${k}" ${k === s.zoom_style ? "selected" : ""}>${v}</option>`).join("")}</select></label>
-        <label class="chk grow">How close <input type="range" data-z="zoom" class="grow" min="${s.layout === "face" ? 1.05 : 1}" max="2.5" step="0.05" value="${s.zoom}"> <span data-zt>×${s.zoom.toFixed(2)}</span></label></div>
+        <label class="chk grow">How close <input type="range" data-z="zoom" class="grow" min="${s.layout === "face" && !s.show ? 1.05 : 1}" max="4" step="0.05" value="${s.zoom}"> <span data-zt>×${s.zoom.toFixed(2)}</span></label></div>
         <div class="row wrap"><label class="chk">Towards <select data-z="at">${[["", "my face"], ["center", "the middle"], ["top", "the top"], ["bottom", "the bottom"], ["left", "the left"], ["right", "the right"]].map(([v, l]) =>
           `<option value="${v}" ${v === "" && !s.zoom_at ? "selected" : ""}>${l}</option>`).join("")}${s.zoom_at ? `<option value="${s.zoom_at.join(",")}" selected>a chosen spot</option>` : ""}</select></label>
-        <button data-do="del" class="danger">Remove</button></div>`;
+        <button data-do="del" class="danger">Remove</button></div>
+        <div class="row wrap"><input data-find maxlength="200" class="grow" placeholder="Zoom on something: e.g. the red car"><button data-do="find">Zoom on it</button><button data-do="box" title="Drag a box in the picture around what to zoom in on">Draw a box</button></div>`;
     } else if (p.type === "card") h = ovCard(S.overlays.find(o => o.id === p.id));
     else if (p.type === "words") {
       tools = true;
@@ -607,13 +684,20 @@ const TL = (() => {
   $("#insp").addEventListener("click", e => {
     const k = e.target.closest("[data-do]")?.dataset.do;
     if (k === "del") remove(); else if (k === "split") split(); else if (k === "text") saveText();
+    else if (k === "find" || k === "box") {
+      const s = S.segments.find(x => x.id === pick.id), span = [s.from_word, s.to_word], what = $("#insp [data-find]").value;
+      if (k === "box") drawZoom(spanWords(...span), s.zoom_style);
+      else if (what.trim()) zoomOn(span, what, s.zoom, s.zoom_style, e.target).then(r => {
+        const n = r && S.segments.find(x => x.from_word <= span[0] && x.to_word >= span[0]); if (n) choose({ type: "seg", id: n.id }, spanWords(n.from_word, n.to_word)); });
+    }
     else if (k === "back" || k === "join") bringBack(); else if (k === "hear") P.audition(gapBy(pick));
   });
-  $("#insp").addEventListener("keydown", e => { if (e.target.id === "insptext") { e.stopPropagation(); if (e.key === "Enter") saveText(); if (e.key === "Escape") e.target.blur(); } });
+  $("#insp").addEventListener("keydown", e => { if (e.target.dataset.find != null) { e.stopPropagation(); if (e.key === "Enter") $('#insp [data-do="find"]').click(); return; } if (e.target.id === "insptext") { e.stopPropagation(); if (e.key === "Enter") saveText(); if (e.key === "Escape") e.target.blur(); } });
   $("#insp").addEventListener("input", e => { if (e.target.dataset.z === "zoom") $("[data-zt]").textContent = "×" + (+e.target.value).toFixed(2); });
   $("#insp").addEventListener("change", e => {
     if (!e.target.dataset.z || pick?.type !== "seg") return;
     const s = S.segments.find(x => x.id === pick.id), f = k => $(`#insp [data-z="${k}"]`).value;
+    if (+f("zoom") <= 1 && s.zoom <= 1) return;
     post("/zoom", { from_word: s.from_word, to_word: s.to_word, zoom: +f("zoom"), style: f("style"), at: f("at") }).then(() => {
       const n = S.segments.find(x => x.from_word === s.from_word); if (n) choose({ type: "seg", id: n.id }, spanWords(n.from_word, n.to_word));
     });
@@ -634,14 +718,14 @@ const TL = (() => {
     const act = { " ": () => P.toggle(), s: split, q: () => trimTo("l"), w: () => trimTo("r"), delete: remove, backspace: remove, x: remove,
                   r: () => pick?.type === "gap" ? bringBack() : restoreSel(), e: editText, enter: editText, z: addZoom, i: addImage, "+": () => zoomTo(px * 1.4), "=": () => zoomTo(px * 1.4), "-": () => zoomTo(px / 1.4),
                   arrowleft: () => { P.pause(); P.seek(P.t - j); follow(); }, arrowright: () => { P.pause(); P.seek(P.t + j); follow(); },
-                  home: () => { P.seek(0); follow(); }, end: () => { P.seek(D.length); follow(); }, escape: () => drag ? drop(true) : choose(null) }[k];
+                  home: () => { P.seek(0); follow(); }, end: () => { P.seek(D.length); follow(); }, escape: () => P.drawing ? P.stopDraw() : drag ? drop(true) : choose(null) }[k];
     if (!act) return;
     e.preventDefault(); e.stopImmediatePropagation(); el?.blur?.(); act();
   }, true);
 
   // ================================================================ switching modes
   // The panels are the same ones as in transcript mode; they just move over here.
-  const DOCK = [["#p-look", "#dockcaps"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
+  const DOCK = [["#p-people", "#dockpeople"], ["#p-look", "#dockcaps"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
   const home = new Map();
   function show(v, first = false) {
     if (v === on) return;
@@ -658,7 +742,7 @@ const TL = (() => {
     try { localStorage.setItem("view", v ? "timeline" : "text"); } catch { /* private window */ }
     if (v) { video.pause(); const t = video.currentTime; load().then(() => { if (D && t) { P.seek(t); follow(); } }); }
     else {
-      P.pause(); const t = P.t;
+      P.stopDraw(); P.pause(); const t = P.t;
       D = null; pick = null; sel.clear();
       load().then(() => { if (video.duration && !previewStale()) video.currentTime = t; });
     }
@@ -669,5 +753,5 @@ const TL = (() => {
   if (want) show(true, true);
   tab("item");
 
-  return { update, onSel, editText, show, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
+  return { update, onSel, editText, show, drawZoom, drawPlace, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
 })();

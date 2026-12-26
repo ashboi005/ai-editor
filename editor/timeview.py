@@ -11,14 +11,14 @@ import threading
 from urllib.parse import quote
 
 from editor import captions as cap
-from editor import ff, loudness, render
+from editor import ff, loudness, people, render
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
 from editor.job import Job
 from editor.models import Clip, EditPlan, Role, Word
 from editor.pipeline import load_assets
-from editor.timeline import offsets, pieces, place_words, total
+from editor.timeline import offsets, place_words, total
 
 LIVE_SIDE = 540        # short side of the copies the page plays
 THUMB_EVERY = 2        # seconds between film-strip pictures
@@ -35,7 +35,7 @@ def build(job: Job) -> dict:
     W, H, fps = v.width, v.height, v.fps
     by_id = {x.id: x for x in clips}
     placed = place_words(words, plan.ranges)
-    ps = pieces(plan.ranges, plan.segments, placed, fps)
+    ps = people.pieces(job, clips, plan, placed, fps)
     length = round(total(plan.ranges) * fps) / fps
     url = f"/jobs/{job.id}/"
 
@@ -58,6 +58,17 @@ def build(job: Job) -> dict:
                      "sync": media.sync_offset if media and s.synced and media.sync_to == mine[0].clip else None,
                      "zoom": z and {"z": z.z, "style": z.style, "fx": z.fx, "fy": z.fy, "frames": z.frames,
                                     "begin": z.begin, "stay": z.stay}})
+    views = []       # which part of the clip shows when, if it isn't all of it
+    for p in ps:
+        if p.view is None or (p.seg and p.seg.layout == "cutaway" and p.seg.media in by_id):
+            continue
+        lay = p.seg.layout if p.seg and p.seg.media in by_id else "face"
+        (x, y, w, h), mode = p.view.crop(by_id[p.clip], *render.talk_area(lay, W, H), W)
+        row = {"t": p.out_start, "te": p.out_end, "x": x, "y": y, "w": w, "h": h, "fit": mode == "fitblur"}
+        if views and abs(views[-1]["te"] - row["t"]) < 1e-6 and all(views[-1][k] == row[k] for k in ("x", "y", "w", "h", "fit")):
+            views[-1]["te"] = row["te"]
+        else:
+            views.append(row)
     shown = render.shown_cards(job, by_id, plan, load_assets(job), placed, ps, length, W, H)
 
     on, look = cap.canvas(), plan.look
@@ -72,7 +83,7 @@ def build(job: Job) -> dict:
     em = c.font_size * cap.text_size(look, on) * _em(on.font_file, on.font_index)
 
     return {
-        "version": plan.version, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs,
+        "version": plan.version, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs, "views": views,
         "clips": {x.id: {"url": url + x.media, "role": x.role.value, "w": x.width, "h": x.height,
                          "frame": x.frame if x.role == Role.talk else render._media_mode(x), "duration": x.duration}
                   for x in clips if x.media},

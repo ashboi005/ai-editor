@@ -125,9 +125,9 @@ def test_ai_zoom_ops(job):
         {"op": "zoom", "ids": [19, 20], "text": "9", "target": "that thing"},
         {"op": "remove_zoom", "ids": [2, 3]}], ids, {"c1"})
     assert [(o["op"], o.get("text"), o.get("target")) for o in good] == [
-        ("zoom", "1.30 impact", ""), ("zoom", "1.20 slow_in", "top right"), ("zoom", "2.50 smooth", ""),
+        ("zoom", "1.30 impact", ""), ("zoom", "1.20 slow_in", "top right"), ("zoom", "4.00 smooth", ""),
         ("remove_zoom", None, None)] and not notes
     assert ai_edit.apply_ops(job, good, "AI") == []
-    assert segs(job) == [(5, 12, "cutaway", 1.0), (15, 18, "face", 1.2), (19, 20, "face", 2.5)]
+    assert segs(job) == [(5, 12, "cutaway", 1.0), (15, 18, "face", 1.2), (19, 20, "face", 4.0)]
     edits.undo(job)
     assert segs(job) == [(5, 12, "cutaway", 1.0)]

@@ -26,7 +26,8 @@ class Clip(BaseModel):
     duration: float = 0.0
     has_audio: bool = False
     note: str = ""
-    # "fill" crops to 9:16; "fitblur" letterboxes over a blurred copy (good for landscape screens)
+    # "fill" crops to 9:16; "fitblur" letterboxes over a blurred copy (good for landscape screens);
+    # "speaker" crops to whoever is talking (people.py), and is "fitblur" where nobody is known
     frame: str = "fill"
     # For b-roll recorded at the same time as a talk clip: media_time = talk_time + sync_offset.
     sync_to: str | None = None
@@ -50,6 +51,7 @@ class Word(BaseModel):
     reason: str | None = None   # filler | retake | false_start | cue | manual | llm | director
     why: str | None = None      # the director's reason for a cut, shown in the transcript
     maybe: str | None = None    # ambiguous candidate the LLM should decide, e.g. "retake"
+    who: str | None = None      # id of the person saying it (people.py), when that's known
     script: str = "roman"       # "hindi" = captions in Hindi script were asked for (captions-only mode)
 
     def letters(self, text: str) -> str:
@@ -128,6 +130,7 @@ class Segment(BaseModel):
     zoom: float = 1.0            # zoom on the main picture (1.0 = none)
     zoom_style: str = "smooth"   # smooth | impact | slow_in | slow_out | cut (see zoom.py)
     zoom_at: list[float] | None = None  # [x, y] of the point to zoom to (0-1); None = the face
+    show: str | None = None      # id of the person the picture is cropped to, or "all" = the whole picture
 
 
 class Overlay(BaseModel):

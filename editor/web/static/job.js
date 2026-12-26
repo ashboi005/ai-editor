@@ -144,6 +144,7 @@ function render() {
   renderLook();
   renderCheck();
   renderClips();
+  renderPeople();
   renderSegments();
   renderOverlays();
   renderMusic();
@@ -188,6 +189,7 @@ function renderClips() {
       <select data-clip="${esc(c.id)}" title="How this clip fits the vertical frame">
         <option value="fill" ${c.frame === "fill" ? "selected" : ""}>Fill (crop)</option>
         <option value="fitblur" ${c.frame === "fitblur" ? "selected" : ""}>Fit + blur</option>
+        ${c.role === "talk" && S.people ? `<option value="speaker" ${c.frame === "speaker" ? "selected" : ""}>Follow who's talking</option>` : ""}
       </select>`;
     const roleName = { talk: "talking", broll: "b-roll", still: "screenshot" }[c.role] || c.role;
     return `<div class="clip">
@@ -196,6 +198,59 @@ function renderClips() {
     </div>`;
   }).join("");
 }
+
+// ---------------------------------------------------------------- people
+const PEOPLE_COLORS = ["#ffd400", "#5db0ff", "#ff8a5c", "#7ddc8a", "#d99bff", "#ff7fae", "#6fe0d8", "#c9b37a"];
+const personColor = id => PEOPLE_COLORS[Math.max(0, (S.people?.list || []).findIndex(p => p.id === id)) % PEOPLE_COLORS.length];
+const personName = id => id === "all" ? "everyone" : (S.people?.list || []).find(p => p.id === id)?.name || id;
+let peopleShown = "";
+function renderPeople() {
+  const box = $("#people"), talk = (S.clips || []).filter(c => c.role === "talk"), ready = !!S.plan && S.status.state !== "archived" && !["processing", "queued"].includes(S.status.state);
+  const key = JSON.stringify([S.people, talk.map(c => c.frame), ready]);
+  if (key === peopleShown || box.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
+  peopleShown = key;
+  if (!S.people) {
+    box.innerHTML = `<p class="muted" style="margin:0 0 8px">For calls and podcasts: finds out who is talking, and crops the picture to them.</p>
+      <button data-findpeople ${ready ? "" : "disabled"}>Find people</button>`;
+    return;
+  }
+  const lost = S.people.list.some(p => p.words && !p.placed);
+  box.innerHTML = `
+    <label class="chk"><input type="checkbox" data-follow ${talk.some(c => c.frame === "speaker") ? "checked" : ""} ${ready ? "" : "disabled"}> Crop to whoever is talking</label>
+    ${lost ? '<p class="muted small" style="margin:6px 0">Press ◎ to mark where someone is in the picture, so it can crop to them.</p>' : ""}
+    ${S.people.list.map(p => `<div class="person" data-person="${esc(p.id)}" style="--pc:${personColor(p.id)}">
+      ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : '<span class="nopic">♪</span>'}
+      <input value="${p.named ? esc(p.name) : ""}" placeholder="${esc(p.name)}: who is it?" maxlength="40" aria-label="Name" title="Give two people the same name to make them one" ${ready ? "" : "disabled"}>
+      ${p.words ? `<a href="#" data-firstword title="Jump to the first thing they say">${p.words} word${p.words === 1 ? "" : "s"}</a>` : '<span class="muted">silent</span>'}
+      <button data-place title="${p.placed ? "Wrong place? " : ""}Mark where they are in the picture" class="${p.placed ? "" : "want"}" ${ready ? "" : "disabled"}>◎</button></div>`).join("")}
+    <button data-findpeople class="small" title="Look through the video again. Names you gave are kept, corrections of who says what are replaced. Undo brings them back." ${ready ? "" : "disabled"}>Look again</button>`;
+}
+$("#people").addEventListener("click", async e => {
+  const pid = e.target.closest("[data-person]")?.dataset.person;
+  if (e.target.closest("[data-findpeople]")) {
+    const b = e.target; b.disabled = true; b.textContent = "Looking for people… (up to a minute)";
+    await mutate("/people"); peopleShown = ""; renderPeople();
+  } else if (e.target.closest("[data-firstword]")) {
+    e.preventDefault();
+    const w = S.words.find(w => w.who === pid && !w.cut); if (w) jumpTo(w.id);
+  } else if (e.target.closest("[data-place]")) TL.drawPlace(pid);
+});
+$("#people").addEventListener("change", async e => {
+  const pid = e.target.closest("[data-person]")?.dataset.person;
+  if (pid) { e.target.blur(); await mutate(`/people/${encodeURIComponent(pid)}`, { name: e.target.value }); peopleShown = ""; renderPeople(); }
+  else if (e.target.dataset.follow != null) {
+    const on = e.target.checked;
+    for (const c of S.clips.filter(c => c.role === "talk" && (on ? c.landscape && c.frame !== "speaker" : c.frame === "speaker")))
+      await mutate(`/clips/${encodeURIComponent(c.id)}`, { frame: on ? "speaker" : "fitblur" });
+  }
+});
+$("#people").addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); });
+$("#whosel").onchange = e => {
+  const ids = [...sel]; let person = e.target.value, name = "";
+  if (person === "new") { name = prompt("Who is it?") || ""; if (!name) { renderSelbar2(); return; } }
+  if (person) mutate("/who", { ids, person, name });
+};
+$("#showsel").onchange = e => { const span = selSpan(); if (span) mutate("/show", { from_word: span[0], to_word: span[1], show: e.target.value }).then(() => renderSelbar2()); };
 
 // ---------------------------------------------------------------- layouts / images / music
 const clipName = id => (S.clips || []).find(c => c.id === id)?.name || id;
@@ -218,11 +273,13 @@ function zoomSelect(s) {
 }
 
 function segRow(s) {
+  const who = s.show ? `<span class="badge" title="The picture is cropped to them during these words">shows ${esc(personName(s.show))}</span>` : "";
   return `
     <div class="item">
       <span class="badge l-${s.layout}">${esc(s.id)}</span>
       <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
-      ${s.layout === "face" ? zoomSelect(s) : `
+      ${who}
+      ${s.layout === "face" ? (s.zoom > 1 ? zoomSelect(s) : "") : `
         <select data-seglay="${esc(s.id)}" title="Layout">${["cutaway", "split", "bubble"].map(l =>
           `<option value="${l}" ${l === s.layout ? "selected" : ""}>${LAYOUT_NAMES[l]}</option>`).join("")}</select>
         <select data-segmedia="${esc(s.id)}" title="What to show">${(S.clips || []).filter(c => c.role !== "talk").map(c =>
@@ -341,6 +398,16 @@ function renderSelbar2() {
   $("#ovfind").href = findUrl($("#ovq").value || wordsText(...selSpan(), 4));
   $("#bov").textContent = kind === "file" ? "Choose file…" : "Add image";
   $("#laymedia").hidden = !media.length || $("#lay").value === "face";
+  // Who says it and who is shown
+  const people = S.people?.list || [];
+  $("#gpeople").hidden = !people.length;
+  if (people.length) {
+    const ws = [...sel].map(i => S.words[i]).filter(Boolean), one = vs => vs.length && vs.every(v => v === vs[0]) ? vs[0] || "" : null;
+    const who = one(ws.map(w => w.who || "")), show = one(ws.map(w => S.segments.find(s => s.show && s.from_word <= w.id && s.to_word >= w.id)?.show || ""));
+    const list = now => people.map(p => `<option value="${esc(p.id)}" ${p.id === now ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    $("#whosel").innerHTML = (who ? "" : `<option value="" selected>${who === null ? "(several people)" : "(nobody yet)"}</option>`) + list(who) + '<option value="new">Someone else…</option>';
+    $("#showsel").innerHTML = (show === null ? '<option value="" selected>(mixed)</option>' : `<option value="" ${show === "" ? "selected" : ""}>Normal</option>`) + `<option value="all" ${show === "all" ? "selected" : ""}>Everyone (whole picture)</option>` + list(show);
+  }
 }
 
 function selSpan() {
@@ -363,12 +430,14 @@ function renderTranscript() {
   const segOf = {}, ovOf = {};
   (S.segments || []).forEach(s => { for (let i = s.from_word; i <= s.to_word; i++) segOf[i] = s; });
   (S.overlays || []).forEach(o => { for (let i = o.at_word; i <= o.until_word; i++) ovOf[i] = o; });
-  let html = "", lastClip = null;
+  let html = "", lastClip = null, lastWho = null;
+  const turns = (S.people?.list || []).filter(p => p.words).length > 1;
   for (const w of S.words) {
     if (w.clip !== lastClip) {
       html += `<span class="clipsep">${esc(w.clip)} · ${esc(names[w.clip] || "")}</span>`;
-      lastClip = w.clip;
+      lastClip = w.clip; lastWho = null;
     }
+    if (turns && w.who && w.who !== lastWho && !w.cut) { lastWho = w.who; html += `<span class="whotag" style="--pc:${personColor(w.who)}">${esc(personName(w.who))}</span>`; }
     const cls = ["w"];
     if (w.cut) cls.push("cut", "r-" + (w.reason || "manual"));
     if (w.display != null && w.display !== w.text) cls.push("edited");
@@ -533,8 +602,21 @@ $("#blay").onclick = () => {
   mutate("/segments", { from_word: span[0], to_word: span[1], layout, media: layout === "face" ? null : $("#laymedia").value });
 };
 $("#bzoom").onclick = () => {
-  const span = selSpan(); if (span) mutate("/zoom", { from_word: span[0], to_word: span[1], zoom: +$("#zamount").value, style: $("#zstyle").value });
+  const span = selSpan(); if (span) zoomOn(span, $("#zwhat").value, +$("#zamount").value, $("#zstyle").value, $("#bzoom"));
 };
+// "the red car" is looked for in the picture, a person's name is their tile, nothing is the face.
+async function zoomOn(span, what, zoom, style, button) {
+  what = what.trim();
+  const p = (S.people?.list || []).find(p => p.name.toLowerCase() === what.toLowerCase());
+  const label = button.textContent;
+  if (what && !p) { button.disabled = true; button.textContent = "Looking for it…"; }
+  const r = await mutate("/zoom", { from_word: span[0], to_word: span[1], zoom, style, ...(p ? { person: p.id } : what ? { find: what } : {}) });
+  button.disabled = false; button.textContent = label;
+  if (r && what) $("#zwhat").value = "";
+  return r;
+}
+$("#zwhat").addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") $("#bzoom").click(); });
+$("#bzdraw").onclick = () => { if (selSpan()) TL.drawZoom([...sel].sort((a, b) => a - b), $("#zstyle").value); };
 $("#bzoomoff").onclick = () => {
   const span = selSpan(); if (span) mutate("/zoom", { from_word: span[0], to_word: span[1], zoom: 1 });
 };

@@ -29,6 +29,7 @@ class Piece:
     out_end: float
     seg: Segment | None  # None = default face layout
     seg_out_start: float = 0.0  # output time the segment starts (for unsynced b-roll offsets)
+    view: object | None = None  # people.View: the part of the talk clip shown (None = all of it)
 
     @property
     def duration(self) -> float:
@@ -116,8 +117,9 @@ def segment_spans(segments: list[Segment], placed: list[Placed], length: float,
 
 
 def pieces(ranges: list[Range], segments: list[Segment], placed: list[Placed],
-           fps: int) -> list[Piece]:
-    """Split the timeline wherever a range or a segment starts or ends."""
+           fps: int, shots: list = ()) -> list[Piece]:
+    """Split the timeline wherever a range or a segment starts or ends, or the view changes
+    (shots: people.views())."""
     frames = [round(r.duration * fps) for r in ranges]
     length_f = sum(frames)
     spans = segment_spans(segments, placed, length_f / fps, fps)
@@ -130,6 +132,8 @@ def pieces(ranges: list[Range], segments: list[Segment], placed: list[Placed],
         cuts.add(acc)
     for _, a, b in spans:
         cuts.update((a, b))
+    for s in shots:
+        cuts.update((s.start, s.end))
     cuts = sorted(c for c in cuts if 0 <= c <= length_f)
 
     starts, acc = [], 0
@@ -156,6 +160,7 @@ def pieces(ranges: list[Range], segments: list[Segment], placed: list[Placed],
             out_end=b / fps,
             seg=seg,
             seg_out_start=seg_start / fps,
+            view=next((s.view for s in shots if s.start <= a < s.end), None),
         ))
     return out
 

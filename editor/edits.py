@@ -11,7 +11,7 @@ from pathlib import Path
 
 from typing import Callable
 
-from editor import assets, cuts, history, picker
+from editor import assets, cuts, history, people, picker
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
@@ -22,7 +22,7 @@ from editor.pipeline import latest_output, load_assets, looks, plan_from_words, 
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
 
-FRAMES = {"fill", "fitblur"}
+FRAMES = {"fill", "fitblur", "speaker"}
 OVERLAY_KINDS = {"logo", "photo", "image"}
 POSITIONS = {"top", "center"}
 
@@ -70,12 +70,14 @@ def edit_words(job: Job, *, cut: list[int] = (), restore: list[int] = (),
 
 def set_frame(job: Job, clip_id: str, frame: str, label: str | None = None) -> EditPlan:
     if frame not in FRAMES:
-        raise EditError(f"Unknown frame '{frame}' (use fill or fitblur)")
+        raise EditError(f"Unknown frame '{frame}' (use fill, fitblur or speaker)")
     with job.lock:
         clips, words = _load(job)
         clip = next((c for c in clips if c.id == clip_id), None)
         if clip is None:
             raise EditError(f"No clip {clip_id}")
+        if frame == "speaker" and not job.has("people.json"):
+            raise EditError("Nobody was looked for in this video yet. Press \"Find people\" first.")
         history.snapshot(job, label or f"Frame {clip_id} -> {frame}")
         clip.frame = frame
         job.save("clips.json", clips)
@@ -281,6 +283,53 @@ def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str |
     return edit_plan(job, label or f"Layout {what} on words {a}-{b}", fn)
 
 
+def change_range(plan: EditPlan, words: list[Word], a: int, b: int, change: dict) -> None:
+    """Change only these properties of what's on screen during words a..b; everything else there,
+    and everything around it, stays as it is."""
+    start = {p.word.id: p.start for p in place_words(words, plan.ranges)}
+
+    def began(first: int, last: int) -> float | None:
+        return next((start[i] for i in range(first, last + 1) if i in start), None)
+
+    out: list[Segment] = []
+
+    def add(first: int, last: int, base: Segment | None, new_id: bool, update: dict) -> None:
+        if first > last:
+            return
+        s = (base or Segment(id="", from_word=first, to_word=last)).model_copy(update={**update, "from_word": first, "to_word": last})
+        if new_id:
+            s.id = _next_id("s", [x.id for x in plan.segments + out])
+        if base is not None and base.media and first > base.from_word:
+            # Recordings must go on where they were, not start over.
+            t0, t1 = began(base.from_word, base.to_word), began(first, last)
+            s.media_start = base.media_start + (t1 - t0 if t0 is not None and t1 is not None else 0.0)
+        if s.layout == "face" and s.zoom <= 1.001 and not s.show:
+            return                                           # nothing special any more
+        q = out[-1] if out else None
+        if (q and q.layout == s.layout == "face" and q.to_word == first - 1 and a <= first <= b
+                and all(getattr(q, k) == getattr(s, k) for k in ("zoom", "zoom_style", "zoom_at", "show"))):
+            q.to_word = last                                 # one zoom, not two in a row
+            return
+        out.append(s)
+    free = a
+    for s in sorted(plan.segments, key=lambda s: s.from_word):
+        if s.to_word < a or s.from_word > b:
+            continue
+        first, last = max(a, s.from_word), min(b, s.to_word)
+        add(s.from_word, a - 1, s, False, {})
+        add(free, first - 1, None, True, change)
+        add(first, last, s, True, change)
+        free = last + 1
+        if free > b:
+            break
+    add(free, b, None, True, change)
+    tail = next((s for s in plan.segments if s.from_word <= b < s.to_word), None)
+    if tail:
+        add(b + 1, tail.to_word, tail, True, {})
+    outside = [s for s in plan.segments if s.to_word < a or s.from_word > b]
+    plan.segments = sorted(outside + out, key=lambda s: s.from_word)
+
+
 def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "smooth", at: str = "",
              label: str | None = None) -> EditPlan:
     """Zoom while words from_word..to_word are spoken; zoom 1.0 removes zooms there. Screenshots
@@ -299,40 +348,9 @@ def set_zoom(job: Job, from_word: int, to_word: int, zoom: float, style: str = "
     look = {"zoom": zoom, "zoom_style": style if zoom > 1 else "smooth", "zoom_at": point if zoom > 1 else None}
 
     def fn(plan: EditPlan) -> None:
-        # Removing: only zoomed stretches are touched, other layouts stay exactly as they are.
-        others = [s for s in plan.segments if zoom == 1.0 and s.zoom <= 1]
-        old = [s for s in plan.segments if s not in others]
-        if zoom == 1.0 and not any(s.zoom > 1 and s.from_word <= b and s.to_word >= a for s in old):
+        if zoom == 1.0 and not any(s.zoom > 1 and s.from_word <= b and s.to_word >= a for s in plan.segments):
             raise EditError("There's no zoom on those words.")
-        start = {p.word.id: p.start for p in place_words(words, plan.ranges)}
-
-        def began(first: int, last: int) -> float | None:
-            return next((start[i] for i in range(first, last + 1) if i in start), None)
-
-        segs, free = _clear_range(old, a, b), a
-        for s in segs:   # recordings must go on where they were, not restart after the zoomed part
-            src = next((o for o in old if o.media and o.from_word < s.from_word and s.to_word <= o.to_word), None)
-            if src and s.from_word > b and src.from_word < s.from_word:
-                t0, t1 = began(src.from_word, src.to_word), began(s.from_word, s.to_word)
-                s.media_start = src.media_start + (t1 - t0 if t0 is not None and t1 is not None else 0.0)
-
-        def add(first: int, last: int, base: Segment | None) -> None:
-            if first > last or (base is None and zoom == 1.0):
-                return
-            new = (base or Segment(id="", from_word=first, to_word=last)).model_copy(
-                update={**look, "id": _next_id("s", [x.id for x in plan.segments + segs]), "from_word": first, "to_word": last})
-            if base is not None and first > base.from_word:
-                t0, t1 = began(base.from_word, base.to_word), began(first, last)
-                new.media_start = base.media_start + (t1 - t0 if t0 is not None and t1 is not None else 0.0)
-            segs.append(new)
-        for s in sorted((s for s in old if s.layout != "face" and s.from_word <= b and s.to_word >= a),
-                        key=lambda s: s.from_word):
-            first, last = max(a, s.from_word), min(b, s.to_word)
-            add(free, first - 1, None)
-            add(first, last, s)
-            free = last + 1
-        add(free, b, None)
-        plan.segments = sorted(others + segs, key=lambda s: s.from_word)
+        change_range(plan, words, a, b, look)
     what = f"Zoom {zoom:g}x ({style})" if zoom > 1 else "Remove zoom"
     return edit_plan(job, label or f"{what} on words {a}-{b}", fn)
 
@@ -603,7 +621,7 @@ def ui_state(job: Job) -> dict:
         placed = {p.word.id: p for p in place_words(words, plan.ranges)}
         out["words"] = [{"id": w.id, "clip": w.clip, "text": w.letters(w.text),
                          "display": w.letters(w.display) if w.display else w.display,
-                         "cut": w.cut, "reason": w.reason, "why": w.why,
+                         "cut": w.cut, "reason": w.reason, "why": w.why, "who": w.who,
                          "t": round(placed[w.id].start, 3) if w.id in placed else None,
                          "te": round(placed[w.id].end, 3) if w.id in placed else None}
                         for w in words]
@@ -611,6 +629,8 @@ def ui_state(job: Job) -> dict:
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text,
                        "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace,
                        "language": plan.language}
+        if (found := people.load(job)) is not None:
+            out["people"] = people.ui(job, found, words)
         out["segments"] = [s.model_dump() for s in plan.segments]
         amap = load_assets(job)
 
@@ -631,7 +651,7 @@ def ui_state(job: Job) -> dict:
                       "version": status.get(f"{q}_version"), "mb": round(f.stat().st_size / 1e6, 1)}
     if "preview" in out and "plan" in out and out["preview"]["version"] not in (None, plan.version):
         seen = _in_preview(job, out["preview"]["version"])
-        out["preview"]["stale"] = seen.get("looks") != looks(clips, words, plan)
+        out["preview"]["stale"] = seen.get("looks") != looks(job, clips, words, plan)
         if out["preview"]["stale"] and seen:        # where each word is in the preview that is still playing
             there = {p.word.id: p for p in place_words(
                 [w.model_copy(update={"cut": False}) for w in words

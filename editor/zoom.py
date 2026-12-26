@@ -15,7 +15,7 @@ from statistics import median
 
 from editor.models import ZOOM_STYLES, Clip, Role, Segment
 
-MAX_ZOOM = 2.5
+MAX_ZOOM = 4.0
 SPLIT_TOP = 0.55     # share of the frame the screen gets in "split"
 PUNCH_S, BACK_S = 0.24, 0.22
 GLIDE_IN_S, GLIDE_OUT_S = 0.5, 0.45
@@ -135,10 +135,14 @@ def aim(at: list[float], z: float, pic: tuple[int, int] | None, W: int, H: int) 
 def focus(job, seg: Segment, pieces, clips: dict[str, Clip], W: int, H: int) -> tuple[float, float]:
     """The point to zoom towards: the one asked for, else the speaker's face, else the middle."""
     if seg.zoom_at:
-        shown = clips.get(seg.media) if seg.layout != "face" else next(
-            (clips[p.clip] for p in pieces if p.seg is not None and p.seg.id == seg.id), None)
+        first = next((p for p in pieces if p.seg is not None and p.seg.id == seg.id), None)
+        shown = clips.get(seg.media) if seg.layout != "face" else clips[first.clip] if first else None
+        if seg.layout == "face" and first is not None and first.view is not None:     # inside the part that's shown
+            (x, y, w, h), mode = first.view.crop(shown, W, H, W)
+            at = [(seg.zoom_at[0] * shown.width - x) / w, (seg.zoom_at[1] * shown.height - y) / h]
+            return aim(at, min(MAX_ZOOM, seg.zoom), (w, h) if mode == "fitblur" else None, W, H)
         bars = shown is not None and shown.width > 0 and (
-            shown.frame == "fitblur" if seg.layout == "face"
+            shown.frame != "fill" if seg.layout == "face"
             else seg.layout != "cutaway" or shown.role == Role.still or shown.landscape)
         box_h = H * SPLIT_TOP if seg.layout == "split" else H
         return aim(seg.zoom_at, min(MAX_ZOOM, seg.zoom), (shown.width, shown.height) if bars else None, W, box_h)
@@ -150,6 +154,11 @@ def focus(job, seg: Segment, pieces, clips: dict[str, Clip], W: int, H: int) -> 
         if p.seg is None or p.seg.id != seg.id:
             continue
         clip = clips[p.clip]
+        if p.view is not None:
+            x, y = p.view.face[:2] if p.view.face else (p.view.box[0] + p.view.box[2] / 2, p.view.box[1] + p.view.box[3] / 2)
+            x, y = faces.to_output((x, y, x, y), clip, 1.0, W, H, p.view)[:2]
+            pts.append((x / W, y / H))
+            continue
         for t, b in faces.track(job, clip):
             if p.src_start - 0.5 <= t <= p.src_end + 0.5:
                 x0, y0, x1, y1 = faces.to_output(b, clip, 1.0, W, H)

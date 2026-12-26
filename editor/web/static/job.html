@@ -69,6 +69,11 @@
         <button id="capagain" title="Uses the saved transcript, so nothing is uploaded again. Undo brings the current captions back.">Make captions again</button>
       </section>
 
+      <section class="panel" id="p-people" data-full>
+        <h3>People</h3>
+        <div id="people"></div>
+      </section>
+
       <section class="panel" id="p-music" data-full>
         <h3>Music</h3>
         <div id="music"></div>
@@ -140,6 +145,11 @@
             <select id="laymedia" title="Which screenshot / recording to show"></select>
             <button id="blay">Apply</button>
           </span>
+          <span class="grp" id="gpeople"><b class="glabel" title="Who says these words. The picture follows whoever talks.">Said by</b>
+            <select id="whosel" title="Who says these words"></select>
+            <b class="glabel" title="Who is in the picture while these words are said, whoever says them">Show</b>
+            <select id="showsel" title="Who is in the picture while these words are said"></select>
+          </span>
           <span class="grp"><b class="glabel" title="Moves the camera closer while you say these words">Zoom</b>
             <select id="zstyle" title="How the zoom moves">
               <option value="smooth">Smooth (glides in)</option>
@@ -154,7 +164,9 @@
               <option value="1.35">Strong</option>
               <option value="1.6">Extreme</option>
             </select>
+            <input id="zwhat" maxlength="200" placeholder="on the face, or e.g. the red car" title="What to zoom in on. The AI looks for it in the picture. Empty = the face of who is talking.">
             <button id="bzoom">Zoom in</button>
+            <button id="bzdraw" title="Drag a box in the picture around what to zoom in on">Draw a box</button>
             <button id="bzoomoff" title="Take zooms on these words away">Remove zoom</button>
           </span>
           <span class="grp"><b class="glabel" title="A small picture that pops up while you say these words">Pop-up image</b>
@@ -191,12 +203,12 @@
     <div class="tlview"><div id="stage" class="stage">
       <div class="lbox lmedia"><div class="cam"><canvas width="36" height="64"></canvas><video muted playsinline preload="auto"></video><img alt="" hidden></div></div>
       <div class="lbox lface"><div class="cam"><canvas width="36" height="64"></canvas><video class="on" playsinline preload="auto"></video><video playsinline preload="auto"></video></div></div>
-      <div id="lcards"></div><div id="lcap"></div><div id="lhook" hidden></div><div id="lstate" class="vstate"></div>
+      <div id="lcards"></div><div id="lcap"></div><div id="lhook" hidden></div><div id="ldraw" hidden><i hidden></i></div><div id="lstate" class="vstate"></div>
     </div></div>
     <div class="tlside panel">
-      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="captions">Captions</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
+      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="people">People</button><button data-tab="captions">Captions</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
       <div data-pane="item"><div id="insp"></div><div id="dockwords" hidden></div></div>
-      <div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
+      <div data-pane="people" id="dockpeople"></div><div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
     </div>
     <div class="tlai" id="dockai"></div>
     <div class="tlbar">

@@ -14,7 +14,7 @@ from datetime import datetime
 from editor.job import Job
 from editor.models import EditPlan
 
-STATE_FILES = ["words.json", "plan.json", "clips.json"]
+STATE_FILES = ["words.json", "plan.json", "clips.json", "people.json"]
 MAX_SNAPSHOTS = 50
 
 
@@ -74,6 +74,8 @@ def undo(job: Job) -> str | None:
         for name in STATE_FILES:
             if (last / name).exists():
                 shutil.copy2(last / name, job.file(name))
+            elif name == "people.json":      # nobody had been looked for yet
+                job.file(name).unlink(missing_ok=True)
         label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
         shutil.rmtree(last, ignore_errors=True)
         return label

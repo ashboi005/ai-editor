@@ -36,6 +36,9 @@ def batch(job: Job, label: str):
     """Group several edits into ONE undo step: the first snapshot inside the block is taken
     (with this label), later ones are skipped. Nothing is recorded if no edit happens."""
     prev = getattr(_local, "batch", None)
+    if prev is not None and prev["dir"] == job.dir:     # part of a bigger step already
+        yield
+        return
     _local.batch = {"dir": job.dir, "label": label, "taken": False}
     try:
         yield

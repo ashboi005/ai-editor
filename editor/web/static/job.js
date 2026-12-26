@@ -363,17 +363,19 @@ function renderReview() {
   const rv = S.review;
   if (!rv) { box.innerHTML = '<div class="muted">Not reviewed yet. Runs automatically after processing when an AI key is set.</div>'; return; }
   const stale = S.plan && rv.plan_version !== S.plan.version && !(rv.auto?.applied?.length);
+  const open = rv.issues.flatMap((it, i) => it.applied || it.ops.length || it.tried ? [] : [i]);
   const autoN = (rv.auto?.applied || []).length;
   box.innerHTML = `
     <div class="rvhead"><b class="score s${rv.score >= 8 ? "hi" : rv.score >= 5 ? "mid" : "lo"}">${rv.score}/10</b>
       <span>${esc(rv.summary)}</span></div>
-    <div class="muted small">${esc(rv.backend)} · ${esc(rv.at.replace("T", " "))}${autoN ? ` · auto-fixed ${autoN}` : ""}${stale ? " · edit changed since" : ""}</div>
+    <div class="muted small">${esc(rv.backend)} · ${esc(rv.at.replace("T", " "))}${autoN ? ` · auto-fixed ${autoN}` : ""}${stale ? " · edit changed since" : ""}
+      ${open.length > 1 ? `<button class="small" data-rvfix="${open.join()}">Fix all ${open.length} open notes</button>` : ""}</div>
     ${rv.issues.length ? rv.issues.map((it, i) => `
       <div class="issue sev-${it.severity} ${it.applied ? "done" : ""}">
         <a href="#" data-jumpt="${it.t}">${fmtTime(it.t)}</a>
         <span class="grow">${esc(it.problem)}${it.notes?.length ? `<br><span class="muted small">${esc(it.notes.join(" "))}</span>` : ""}</span>
         ${it.applied ? '<span class="muted small">fixed</span>' :
-          it.ops.length ? `<button data-rvapply="${i}" title="${esc(it.ops.map(o => o.op).join(", "))}">Apply</button>` : '<span class="muted small">for you</span>'}
+          it.ops.length ? `<button data-rvapply="${i}" title="${esc(it.ops.map(o => o.op).join(", "))}">Apply</button>` : (it.tried ? '<span class="muted small">for you</span> ' : "") + `<button data-rvfix="${i}" title="The AI listens to and looks at this moment again and fixes it, or says why not">${it.tried ? "Try again" : "Fix it"}</button>`}
       </div>`).join("") : '<div class="muted">No problems found.</div>'}`;
 }
 
@@ -751,6 +753,11 @@ $("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-rvapply]");
   if (a) mutate("/review/apply", { index: +a.dataset.rvapply });
+  const f = e.target.closest("[data-rvfix]");
+  if (f) {
+    document.querySelectorAll("[data-rvfix]").forEach(b => { b.disabled = true; }); f.textContent = "Working on it… (about a minute)";
+    mutate("/review/fix", { indexes: f.dataset.rvfix.split(",").map(Number) }).then(renderReview);
+  }
   const j = e.target.closest("[data-jumpt]");
   if (j) { e.preventDefault(); goTo(+j.dataset.jumpt); }
 });

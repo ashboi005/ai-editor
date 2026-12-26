@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 
 import json
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from editor import ff, loudness
 from editor.config import read_list, secret, settings
 from editor.job import Job
 from editor.models import Clip, Role, Transcript, Word
+from editor.roman import romanize
 
 
 log = logging.getLogger(__name__)
@@ -76,6 +78,26 @@ def groq_whisper(audio: Path, keyterms: list[str]) -> list[dict]:
 
 
 PROVIDERS = {"deepgram": deepgram, "groq": groq_whisper}
+
+
+def hear_again(job: Job, clip: Clip, start: float, end: float) -> dict[str, list[dict]]:
+    """What the transcribers make of a short stretch by itself (often better than within hours of
+    sound). {provider: words in Roman letters, in the clip's own time}; whoever fails is left out."""
+    if not clip.audio or not (job.dir / clip.audio).exists():
+        return {}
+    start = max(0.0, start)
+    with tempfile.TemporaryDirectory(dir=job.dir) as d:
+        part = Path(d) / "part.flac"
+        ff.run(["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(job.dir / clip.audio), "-c:a", "flac", str(part)])
+
+        def one(name: str) -> list[dict] | None:
+            try:
+                return [{**w, "text": romanize(w["text"]), "start": w["start"] + start, "end": w["end"] + start} for w in PROVIDERS[name](part, [])]
+            except Exception as e:  # noqa: BLE001 - it's a second opinion
+                log.warning("%s couldn't listen again: %s", name, e)
+                return None
+        with ThreadPoolExecutor(len(PROVIDERS)) as pool:
+            return {n: ws for n, ws in zip(PROVIDERS, pool.map(one, PROVIDERS)) if ws}
 
 
 def load_fixture(fixture: Path, talk: list[Clip]) -> dict[str, list[dict]]:

@@ -34,8 +34,8 @@ FPS = 5
 HOLD_S = 1.2           # a shorter turn ("haan", "right") doesn't move the picture
 SAME = 26.0            # tiles whose small pictures differ by less show the same person
 SAME_PLACE = 60.0      # ... and this much is fine when the tile went on without a break
-MAX_BLOWUP = 3.8       # a tile that would have to grow more than this doesn't fill the whole frame
-SMALL_CROP = 1.35      # a tiny tile still loses this much of its sides, so the person in it is bigger
+MAX_BLOWUP = 2.4       # a tile that would have to grow more than this doesn't fill the whole frame
+SMALL_CROP = 1.2       # a tiny tile still loses this much of its sides, so the person in it is bigger
 MAX_PEOPLE = 12
 THUMB = (24, 12)
 
@@ -77,9 +77,11 @@ def borders(frame) -> list[tuple[int, int, int, int]]:
     import cv2
     import numpy as np
     H, W = frame.shape[:2]
-    m = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), (60, 90, 70), (85, 255, 255))
+    m = cv2.inRange(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), (55, 70, 55), (85, 255, 255))
     if not m.any():
         return []
+    # The line is two pixels thin, and compression leaves holes in it.
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     out = []
     for c in cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(c)

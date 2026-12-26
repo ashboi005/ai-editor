@@ -11,6 +11,8 @@ from pathlib import Path
 
 from typing import Callable
 
+from rapidfuzz import fuzz
+
 from editor import assets, cuts, history, people, picker
 from editor import brief as briefs
 from editor import music as music_mod
@@ -175,6 +177,47 @@ def set_span(job: Job, clip_id: str, start: float, end: float, keep: bool, label
         job.save("plan.json", plan)
         job.save("words.json", words)
         return plan_from_words(job, clips, words)
+
+
+PAUSE_LEFT = 0.12      # seconds that stay next to each word
+
+
+def long_word(w: Word) -> bool:
+    """Much longer than it takes to say: the transcriber put a pause inside of it."""
+    return w.end - w.start > max(0.9, 0.12 * len(w.text))
+
+
+def tighten(job: Job, a: int, b: int, heard: dict[str, list[dict]] | None = None) -> EditPlan:
+    """Take the pause between two neighbouring words (and around the first) out of the video.
+    heard: a second hearing of that moment, to find where a drawn-out word really is."""
+    with job.lock, history.batch(job, "Shorten a pause"):
+        clips, words = _load(job)
+        kept = [w for w in words if not w.cut]
+        i = next((n for n, w in enumerate(kept) if w.id >= a), None)
+        if i is None or i + 1 >= len(kept) or kept[i].id > b or kept[i].clip != kept[i + 1].clip:
+            raise EditError("There's no pause between those words.")
+        w, after = kept[i], kept[i + 1]
+        before = kept[i - 1] if i and kept[i - 1].clip == w.clip else None
+        if long_word(w):
+            spots = [h for ws in (heard or {}).values() for h in ws if fuzz.ratio(norm(h["text"]), norm(w.text)) >= 75
+                     and w.start - 0.3 <= h["start"] and h["end"] <= after.start + 0.4 and h["end"] - h["start"] < (w.end - w.start) * 0.6]
+            if not spots:
+                raise EditError(f"\"{w.shown}\" takes up the whole pause, and it isn't clear where in it the word is said. Trim it on the timeline.")
+            at = max(spots, key=lambda h: h["start"])
+            history.snapshot(job, "Shorten a pause")
+            w.start, w.end = max(w.start, at["start"]), min(after.start, max(at["end"], at["start"] + 0.1))
+            job.save("words.json", words)
+        gaps = [(p.end + PAUSE_LEFT, q.start - PAUSE_LEFT) for p, q in ((before, w), (w, after)) if p is not None and q.start - p.end < 6]
+        done = None
+        for s, e in gaps:
+            if e - s > 0.12:
+                try:
+                    done = set_span(job, w.clip, s, e, False, "Shorten a pause")
+                except EditError:      # that part is already cut
+                    pass
+        if done is None:
+            raise EditError("There's no pause to shorten there.")
+        return done
 
 
 def set_split(job: Job, clip_id: str, t: float, on: bool = True) -> EditPlan:

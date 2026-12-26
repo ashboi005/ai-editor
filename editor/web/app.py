@@ -198,6 +198,10 @@ class IndexBody(BaseModel):
     index: int
 
 
+class NotesBody(BaseModel):
+    indexes: list[int] | None = None
+
+
 class MusicBody(BaseModel):
     enabled: bool | None = None
     mood: str | None = None
@@ -768,6 +772,15 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def post_review_apply(job_id: str, body: IndexBody):
         from editor import review
         return edit(full_edit(job_id), review.apply_one, body.index)
+
+    @app.post("/api/jobs/{job_id}/review/fix")
+    def post_review_fix(job_id: str, body: NotesBody):
+        """Let the AI solve notes that came without a fix."""
+        from editor import review
+        try:
+            return edit(full_edit(job_id), review.fix_notes, body.indexes)
+        except llm.LLMUnavailable as e:
+            raise HTTPException(400, f"The AI isn't reachable right now: {e}")
 
     @app.post("/api/jobs/{job_id}/ai")
     def post_ai(job_id: str, body: PromptBody):

@@ -104,7 +104,7 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **Zooms** glide in and out by default. Impact, slow in, slow out and instant are there too.
 - **People** (calls and podcasts):
   - **Find people** sees who is talking (the green border in a Discord call, otherwise the voices) and writes it next to the words. New call videos do this by themselves; without a border, press the button.
-  - *Crop to whoever is talking* cuts the picture to that person's tile. Turns under about a second don't move it. Record in Discord's grid view if you can: the small tiles under a big one are blurry when enlarged.
+  - *Crop to whoever is talking* cuts the picture to that person's tile. Turns under about a second don't move it. Record in Discord's grid view if you can: the small tiles under a big one are blurry when enlarged. The more pixels, the sharper: in OBS set *Output (Scaled) Resolution* to 2560x1440 or more and a bitrate of 15 Mbps or higher (up to 2560 wide is kept).
   - Names are read from the tiles when they show, and shared between clips of one recording. Type one yourself, or give two people the same name to make them one.
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
@@ -113,6 +113,7 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
+  - Notes without a fix go to the AI once more by themselves (`auto_fix_notes`), with a second hearing of that moment. **Fix it** does that by hand; if nothing can be done it says why.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish
   - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "zoom on the red car", "yahan Riya ka reaction dikhao", "ye line Riya ne boli", "saare zooms hata do"

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, cast, edits, history, llm, people
+from editor import agy, cast, edits, history, llm, people, transcribe
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
-       "caption_style", "pace", "show", "who", "name", "unsupported"]
+       "caption_style", "pace", "show", "who", "name", "pause", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
 SCHEMA = {
@@ -58,6 +58,7 @@ SYSTEM = """You are the edit assistant inside a short-form video editor. The use
 
 Words:
 - cut: remove words. ids = word ids to remove ("remove the part about X", "cut the first sentence").
+- pause: shorten the pause after a word without losing a word. ids = [the word before the pause, the word after it].
 - restore: bring back removed words. ids = word ids currently CUT.
 - caption: change how ONE word appears in captions. ids = [word id], text = new caption text ("" hides that word's caption, e.g. stray letters of a misheard word). Audio doesn't change.
 - caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size>", leave out what shouldn't change. styles: highlight = 1-3 words, the spoken one coloured | plain = 1-3 words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. Example: "single #FFFFFF l".
@@ -203,6 +204,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "text": text})
         elif kind == "layout" and ids and text in LAYOUTS and (text == "face" or target in media_ids):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
+        elif kind == "pause" and len(set(ids)) > 1:
+            good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "show" and ids and (target in person_ids or target in ("", "all")):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "target": target})
         elif kind == "who" and ids and target in person_ids:
@@ -294,6 +297,8 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.set_zoom(job, *op["ids"], float(factor), style, target)
     elif kind == "remove_zoom":
         edits.set_zoom(job, *op["ids"], 1.0)
+    elif kind == "pause":
+        edits.tighten(job, *op["ids"], op.pop("heard", None))
     elif kind == "show":
         cast.show(job, *op["ids"], target)
     elif kind == "who":
@@ -338,7 +343,14 @@ def _apply_one(job: Job, op: dict) -> None:
 
 
 def look_up(job: Job, ops: list[dict]) -> None:
-    """Find the things zooms ask for in the picture, before anything is changed or locked."""
+    """Find the things zooms ask for in the picture, and listen again where a pause hides inside of
+    a word, before anything is changed or locked."""
+    clips, words = _load(job) if any(o["op"] == "pause" for o in ops) else ([], [])
+    for o in ops:
+        w = next((w for w in words if o["op"] == "pause" and w.id >= o["ids"][0] and not w.cut), None)
+        if w and edits.long_word(w):
+            o["heard"] = transcribe.hear_again(job, next(c for c in clips if c.id == w.clip), w.start - 2, w.end + 1.5)
+
     def one(op: dict) -> None:
         try:
             op["box"] = list(cast.look_for(job, op["target"].split(":", 1)[1], *op["ids"]))
@@ -414,11 +426,12 @@ def _request(job: Job, prompt: str, selected: list[int], playhead: float | None)
     return "\n\n".join(parts)
 
 
-def _ask(job: Job, request: str) -> tuple[dict, str]:
+def _ask(job: Job, request: str, schema: dict = SCHEMA, answer: str = "{ops, reply}", also: str = "") -> tuple[dict, str]:
     """Antigravity on the user's sign-in (it also sees preview frames), else the API models."""
     c = settings().get("ai_box") or {}
     now = job.load("plan.json", EditPlan)
     system = CAPTION_SYSTEM.replace("{script}", CAPTION_SCRIPT[now.language]) if now.language else SYSTEM
+    system += also
     context = f"{_caption_context(job, now) if now.language else _context(job)}\n\n{request}"
     if c.get("use_agy", True) and agy.exe():
         from editor import review  # late import: review builds on this module
@@ -438,16 +451,17 @@ def _ask(job: Job, request: str) -> tuple[dict, str]:
         try:
             data, used = agy.ask(
                 "Read instructions.md, then context.md, both in the current folder. The request is at the end of "
-                "context.md. Answer with the JSON object {ops, reply} using only the operations in instructions.md."
+                f"context.md. Answer with the JSON object {answer} using only the operations in instructions.md."
                 + (f"\nOnly if the request is about how something looks, open the preview frames it concerns:\n{listing}"
                    if listing else ""),
-                system, context, SCHEMA, work, model=c.get("agy_model", "gemini-helium-high"),
+                system, context, schema, work, model=c.get("agy_model", "gemini-helium-high"),
                 timeout=int(c.get("agy_timeout", 240)), urgent=True)
-            data["ops"] = [review._normalize_op(o) for o in data.get("ops", [])]
+            if "ops" in data:
+                data["ops"] = [review._normalize_op(o) for o in data["ops"]]
             return data, used
         except llm.LLMUnavailable as e:
             log.warning("Antigravity failed for the AI box, using the API models: %s", e)
-    return llm.complete_json(system, context, SCHEMA, "edit_ops")
+    return llm.complete_json(system, context, schema, "edit_ops")
 
 
 def _what_changed(before: list, after: list, captions_only: bool = False) -> str:

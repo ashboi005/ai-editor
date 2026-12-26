@@ -18,6 +18,7 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".heic"}
 SPEECH_DB = -45.0
 # Proxies are capped at this many pixels on the long edge (final output is 1080x1920).
 PROXY_LONG_EDGE = 1920
+PROXY_LANDSCAPE = 2560      # calls and screen recordings get cropped: keep more of what was recorded
 
 
 log = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ def display_size(info: dict) -> tuple[int, int]:
 
 def proxy(src: Path, dest: Path, clip: Clip, job: Job, start: float = 0.0, length: float | None = None) -> Clip:
     """Convert a video (or a stretch of it) to the constant-frame-rate file the editor works with."""
-    scale = (f"scale='if(gt(iw,ih),min({PROXY_LONG_EDGE},iw),-2)'"
+    scale = (f"scale='if(gt(iw,ih),min({PROXY_LANDSCAPE},iw),-2)'"
              f":'if(gt(iw,ih),-2,min({PROXY_LONG_EDGE},ih))'")
     args = (["-ss", f"{start:.3f}", "-t", f"{length:.3f}"] if length is not None else []) + ["-i", str(src)]
     args += ["-map", "0:v:0", "-vf", f"fps={settings().video.fps},{scale},setsar=1"]

@@ -84,7 +84,7 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
              *(c.model_dump_json() for c in clips), *(w.model_dump_json(exclude={"who"}) for w in words)]
     fps = settings().video.fps
     seen = people.views(job, clips, plan.segments, place_words(words, plan.ranges), total(plan.ranges), fps)
-    parts += [f"{s.start} {s.end} {s.view}" for s in seen if s.view]
+    parts += [f"{s.start} {s.end} {s.view} {people.MAX_BLOWUP} {people.SMALL_CROP}" for s in seen if s.view]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()
 
 

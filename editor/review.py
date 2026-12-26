@@ -23,7 +23,7 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from editor import agy, ai_edit, ff, history, llm
+from editor import agy, ai_edit, ff, history, llm, people, transcribe
 from editor import brief as briefs
 from editor.clean import norm
 from editor.config import secret, settings
@@ -74,6 +74,7 @@ Ignore the quality of the source footage itself (test patterns, lighting, camera
 
 Operations (fields that don't apply: ids = [], text = "", target = ""):
 - cut / restore: ids = word ids.
+- pause: a long pause between two words: ids = [the word before it, the word after it]. Shortens it without losing a word.
 - caption: ids = [one word id], text = corrected caption for that word ("" hides it: use for stray fragments of a word the transcriber split, after putting the full word on one id).
 - hook: text = new hook (3-7 words, same language style).
 - layout: ids = [first, last word id], text = cutaway|split|bubble|face, target = media clip id ("" for face).
@@ -91,7 +92,7 @@ Only report real problems; an empty list is fine. Use only ids that exist."""
 
 # Op kinds applied without asking. Everything else becomes a one-click suggestion.
 DEFAULT_AUTO = ["caption", "restore", "swap_image", "search_image", "remove_image",
-                "move_image", "add_image", "remove_layout", "layout", "hook"]
+                "move_image", "add_image", "remove_layout", "layout", "hook", "pause"]
 
 
 def cfg():
@@ -278,7 +279,8 @@ def _validated(job: Job, issues: list[dict]) -> list[dict]:
             [_normalize_op(o) for o in it.get("ops", [])], {w.id for w in words}, {c.id for c in clips},
             media_ids={c.id for c in clips if c.role != Role.talk},
             still_ids={c.id for c in clips if c.role == Role.still},
-            seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays})
+            seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays},
+            person_ids={p.id for p in (people.load(job) or people.People()).people})
         # Same guard as the caption pass: a "fix" that matches a neighbouring word better than
         # its own word is a misalignment, not a correction.
         groups = _merge_groups(words, ops)
@@ -358,8 +360,100 @@ def review(job: Job, auto_apply: bool | None = None) -> dict:
             job, result, [i for i, it in enumerate(issues) if it["ops"] and i not in crowded and all(
                 o["op"] in allowed or (o["op"] == "cut" and i in cuts_ok) for o in it["ops"])],
             label="AI review fixes", save=False)
+        job.save("review.json", result)
+        if c.get("auto_fix_notes", True) and agy.exe() and any(open_note(it) for it in issues):
+            try:
+                fix_notes(job, auto=True)
+                result = job.load("review.json", dict)
+            except (EditError, llm.LLMUnavailable) as e:
+                log.warning("Notes without a fix stay open: %s", e)
     job.save("review.json", result)
     return result
+
+
+# ---- notes the reviewer had no fix for -----------------------------------------------------
+NOTES_SCHEMA = {
+    "type": "object",
+    "properties": {"fixes": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"note": {"type": "integer"}, "ops": {"type": "array", "items": OP_SCHEMA}, "why": {"type": "string"}},
+        "required": ["note", "ops", "why"], "additionalProperties": False}}},
+    "required": ["fixes"], "additionalProperties": False,
+}
+NOTES_SYSTEM = """
+
+THIS TIME the request is a list of notes from a reviewer who saw a problem but gave no fix. Answer with {fixes: [{note, ops, why}]}, one entry for every note number:
+- ops = the operations above that solve exactly that problem, and nothing else. Change as little as possible.
+- why = one short sentence to the creator, in simple English: what you changed, or why nothing needs to or can be changed.
+- "Heard again" is what two transcribers made of that moment by itself. Fix a caption only if it makes sense in the sentence and at least one of them supports it, or the meaning leaves no doubt. Write it as it sounds in Roman letters, like the captions around it (caption: the right word on its id; "" hides a word that isn't said).
+- Too long a pause: use pause, never cut a real word.
+- The reviewer can be wrong: then ops = [] and say so. Also ops = [] for what only the creator can do (record again) and for how the picture follows the speaker (software does that)."""
+NOTE_OPS = {"pause", "remove_zoom", "zoom", "show", "who"}      # fine without asking, next to the usual ones
+HEAR_S = 2.5
+
+
+def open_note(it: dict) -> bool:
+    return not it["applied"] and not it["ops"] and not it.get("tried")
+
+
+def fix_notes(job: Job, indexes: list[int] | None = None, auto: bool = False) -> dict:
+    """Have the AI solve notes that came without a fix (default: all of them that weren't tried yet).
+    auto: only changes that are safe without asking; others become one-click suggestions."""
+    if not job.has("review.json"):
+        raise EditError("No review yet.")
+    issues = job.load("review.json", dict)["issues"]
+    todo = [i for i, it in enumerate(issues) if (open_note(it) if indexes is None else i in indexes and not it["applied"] and not it["ops"])]
+    if not todo:
+        raise EditError("There's nothing left to fix in the review.")
+    clips, words = _load(job)
+    placed = place_words(words, job.load("plan.json", EditPlan).ranges)
+    by_id = {c.id: c for c in clips}
+
+    def describe(i: int) -> str:
+        it = issues[i]
+        near = [p for p in placed if abs((p.start + p.end) / 2 - it["t"]) < HEAR_S] or placed[-1:]
+        text = f"Note {i} at {it['t']:.1f}s ({it['kind']}): {it['problem']}"
+        if near:
+            text += f"\nWords there: {near[0].word.id}-{near[-1].word.id}: \"{' '.join(p.word.shown for p in near)}\""
+            same = [p.word for p in near if p.word.clip == near[0].word.clip]
+            if it["kind"] != "visual":
+                heard = transcribe.hear_again(job, by_id[same[0].clip], same[0].start - 0.3, min(same[-1].end, same[0].start + 12) + 0.5)
+                text += "".join(f"\nHeard again ({n}): " + " ".join(f"{w['text']}[{w['start'] - same[0].start:.1f}]" for w in ws) for n, ws in heard.items())
+        return text
+    with ThreadPoolExecutor(3) as pool:
+        listed = "\n\n".join(pool.map(describe, todo))
+    data, _ = ai_edit._ask(job, f"Request: solve these notes.\n\n{listed}", NOTES_SCHEMA, "{fixes}", NOTES_SYSTEM)
+
+    allowed = set(cfg().get("auto_ops", DEFAULT_AUTO)) | NOTE_OPS
+    with job.lock:
+        result = job.load("review.json", dict)
+        if [it["problem"] for it in result["issues"]] != [it["problem"] for it in issues]:
+            raise EditError("The review changed meanwhile. Try again.")
+        clips, words = _load(job)
+        plan = job.load("plan.json", EditPlan)
+        now = []
+        for f in data.get("fixes", []):
+            i = f.get("note")
+            if i not in todo:
+                continue
+            ops, notes = ai_edit.validate(
+                [_normalize_op(o) for o in f.get("ops", [])], {w.id for w in words}, {c.id for c in clips},
+                media_ids={c.id for c in clips if c.role != Role.talk}, still_ids={c.id for c in clips if c.role == Role.still},
+                seg_ids={s.id for s in plan.segments}, ov_ids={o.id for o in plan.overlays},
+                person_ids={p.id for p in (people.load(job) or people.People()).people})
+            it = result["issues"][i]
+            it.update(ops=ops, tried=True, notes=[x for x in (str(f.get("why", "")).strip()[:300], *notes) if x])
+            if ops and (not auto or all(o["op"] in allowed for o in ops)):
+                now.append(i)
+        job.save("review.json", result)
+    for i in now:           # one undo step each, so one bad fix can go without the others
+        out = apply_issues(job, result, [i], label=f"AI fix: {result['issues'][i]['problem'][:50]}", save=False)
+        result["issues"][i]["notes"] += out["notes"]
+    done = [i for i in now if result["issues"][i]["applied"]]
+    if auto and done:
+        result.setdefault("auto", {"applied": [], "notes": []})["applied"] += done
+    job.save("review.json", result)
+    return {"applied": done, "left": [i for i in todo if i not in done]}
 
 
 MAX_CUT_WORDS, MAX_CUT_SHARE = 40, 0.2
@@ -415,7 +509,7 @@ def apply_issues(job: Job, result: dict, indexes: list[int], label: str, save: b
     if ops:
         before = len(history.entries(job))
         notes = ai_edit.apply_ops(job, ops, label)
-        if len(history.entries(job)) > before:
+        if len(history.entries(job)) > before and not (len(ops) == 1 and notes):
             for i in applied:
                 result["issues"][i]["applied"] = True
     if save:

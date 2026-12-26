@@ -73,6 +73,25 @@ def test_border_is_seen_and_nothing_else():
     assert people.borders(full) == []
 
 
+def test_thin_border_with_holes_is_still_seen():
+    f = frame(None)
+    x, y, w, h = LEFT
+    cv2.rectangle(f, (x, y), (x + w - 1, y + h - 1), GREEN, 2)
+    for cx in range(x + 20, x + w - 20, 60):         # what compression does to a thin line
+        f[y - 2:y + 3, cx:cx + 3] = f[y + h - 3:y + h + 2, cx:cx + 3] = 0
+    f[y + 60:y + 63, x - 2:x + 3] = 0
+    got = people.borders(f)
+    assert len(got) == 1 and max(abs(a - b) for a, b in zip(got[0], LEFT)) <= 4
+
+
+def test_crop_isnt_blown_up_too_far():
+    clip = Clip(id="c1", src="x", role=Role.talk, width=W, height=H, duration=1)
+    (_, _, cw, ch), how = people.View((.03, .03, .46, .45), (.29, .34, .1, .2)).crop(clip, 1080, 1920, 1080)
+    assert 1080 / cw <= people.MAX_BLOWUP + .05 and how == "fitblur"
+    (_, _, cw, _), how = people.View((.1, .05, .78, .78)).crop(clip, 1080, 1920, 1080)
+    assert how == "fill" and 1080 / cw < 2.4          # the big tile still fills the frame
+
+
 def test_find_links_words_and_crops_to_who_talks(job):
     cast.find(job)
     found = people.load(job)

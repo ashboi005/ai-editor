@@ -71,8 +71,10 @@ class Graph:
         self.parts.append(part)
 
 
-def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = None, fps: int = 30) -> str:
-    """Fit stream `src` into w x h. mode: fill (crop) | fitblur (letterbox over blur). Returns label."""
+def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = None, fps: int = 30, enlarge: bool = False) -> str:
+    """Fit stream `src` into w x h. mode: fill (crop) | fitblur (letterbox over blur). Returns label.
+    enlarge: a small part of a picture is blown up, which gets a better scaler and some sharpening."""
+    how, crisp = (":flags=lanczos", ",cas=0.45") if enlarge else ("", "")
     out = g.label("fr")
     if mode != "fill":      # "speaker" without a known speaker shows the whole picture
         bg, fg, bgb, fgs = (g.label(x) for x in ("bg", "fg", "bgb", "fgs"))
@@ -80,10 +82,10 @@ def frame(g: Graph, src: str, w: int, h: int, mode: str, zoom: Zoom | None = Non
         g.add(f"[{src}]split=2[{bg}][{fg}]")
         g.add(f"[{bg}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
               f"gblur=sigma=10,scale={w}:{h},eq=brightness=-0.06[{bgb}]")
-        g.add(f"[{fg}]scale={w}:{h}:force_original_aspect_ratio=decrease[{fgs}]")
+        g.add(f"[{fg}]scale={w}:{h}:force_original_aspect_ratio=decrease{how}{crisp}[{fgs}]")
         g.add(f"[{bgb}][{fgs}]overlay=(W-w)/2:(H-h)/2,setsar=1[{out}]")
     else:
-        g.add(f"[{src}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1[{out}]")
+        g.add(f"[{src}]scale={w}:{h}:force_original_aspect_ratio=increase{how},crop={w}:{h}{crisp},setsar=1[{out}]")
     if zoom is not None:
         zoomed = g.label("zm")
         g.add(f"[{out}]format=yuv420p,{zoom.filters(w, h, fps)},setsar=1[{zoomed}]")
@@ -101,12 +103,13 @@ def talk_area(layout: str, W: int, H: int) -> tuple[int, int]:
 def talk_frame(g: Graph, src: str, w: int, h: int, clip: Clip, p: Piece, W: int, mode: str, zoom: Zoom | None = None,
                fps: int = 30) -> str:
     """frame() for the talk clip: only the part that's shown (the person talking), if there is one."""
+    enlarge = False
     if p.view is not None:
         (x, y, cw, ch), mode = p.view.crop(clip, w, h, W)
         cut = g.label("cr")
         g.add(f"[{src}]crop={cw}:{ch}:{x}:{y}[{cut}]")
-        src = cut
-    return frame(g, src, w, h, mode, zoom, fps)
+        src, enlarge = cut, w > cw * 1.2
+    return frame(g, src, w, h, mode, zoom, fps, enlarge)
 
 
 def _media_mode(clip: Clip) -> str:

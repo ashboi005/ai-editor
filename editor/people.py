@@ -62,6 +62,7 @@ class People(BaseModel):
     people: list[Person] = Field(default_factory=list)
     spots: dict[str, list[Spot]] = Field(default_factory=dict)          # by clip, in time order
     places: dict[str, dict[str, Box]] = Field(default_factory=dict)     # set by hand: person -> clip -> box
+    heads: dict[str, dict[str, list[list[float]]]] = Field(default_factory=dict)   # clip -> person -> [time, x, y, w, h] (camera.py)
 
     def person(self, pid: str) -> Person | None:
         return next((p for p in self.people if p.id == pid), None)
@@ -614,12 +615,21 @@ def view_of(people: People | None, pid: str | None, clip: str, t: float) -> View
     if people is None or not pid:
         return None
     if by_hand := people.places.get(pid, {}).get(clip):
-        return View(by_hand)
+        return View(by_hand, _head_near(people, pid, clip, t, by_hand))
     mine = [s for s in people.spots.get(clip, []) if s.who == pid]
     if not mine:
         return None
     s = min(mine, key=lambda s: (max(0.0, s.start - t, t - s.end), -s.box[2] * s.box[3]))
-    return View(_inset(s.box), s.face)
+    return View(_inset(s.box), _head_near(people, pid, clip, t, s.box) or s.face)
+
+
+def _head_near(people: People, pid: str, clip: str, t: float, box: Box) -> Box | None:
+    """Where their head is around this moment; people lean in, sit back and move over."""
+    mine = [h for h in people.heads.get(clip, {}).get(pid, []) if -2.0 <= h[0] - t <= 4.0
+            and box[0] <= h[1] <= box[0] + box[2] and box[1] <= h[2] <= box[1] + box[3]]
+    near = [h[1:] for h in mine if -0.3 <= h[0] - t <= 2.0]
+    near = near if len(near) > 1 else [h[1:] for h in mine]
+    return tuple(round(float(median(v)), 4) for v in zip(*near)) if len(near) > 1 else None
 
 
 @dataclass
@@ -646,7 +656,7 @@ def views(job: Job, clips: list[Clip], segments: list[Segment], placed, length: 
         w = p.word
         seg = next((s for s in fixed if s.from_word <= w.id <= s.to_word), None)
         who = (seg.show if seg.show != "all" else None) if seg else w.who if w.clip in follow else None
-        rows.append([*span[w.id], w.clip, who, seg is not None or w.clip not in follow, w.start, w.id])
+        rows.append([*span[w.id], w.clip, who, seg is not None or w.clip not in follow, w.start, w.id, w.start - p.start])
     # A zoom to a spot outside of what's shown needs the whole picture.
     whole: set[int] = set()
     for s in segments:
@@ -689,11 +699,13 @@ def views(job: Job, clips: list[Clip], segments: list[Segment], placed, length: 
     # Tiles move when people join or leave: within a turn, follow the tile too.
     out: list[Shot] = []
     for a, b, clip, who, *_ in turns:
-        inside = [r for r in rows if r[2] == clip and a - 1e-6 <= r[0] and r[1] <= b + 1e-6] or [[a, b, clip, who, False, 0.0, -1]]
+        inside = [r for r in rows if r[2] == clip and a - 1e-6 <= r[0] and r[1] <= b + 1e-6] or [[a, b, clip, who, False, 0.0, -1, 0.0]]
         steps: list[list] = []
+        before = inside[0][7]
         for r in inside:
             v = None if r[6] in whole else view_of(people, who, clip, r[5])
-            if steps and _close(steps[-1][2], v):
+            cut, before = abs(r[7] - before) > 0.05, r[7]        # something was cut out right before this word
+            if steps and _close(steps[-1][2], v) and not (cut and people.heads and _moved(steps[-1][2], v)):
                 steps[-1][1] = r[1]
             else:
                 steps.append([r[0], r[1], v])
@@ -709,6 +721,11 @@ def pieces(job: Job, clips: list[Clip], plan: EditPlan, placed: list, fps: int) 
     """timeline.pieces() with the views in it: what every render, preview and export goes by."""
     length = round(total(plan.ranges) * fps) / fps
     return timeline.pieces(plan.ranges, plan.segments, placed, fps, views(job, clips, plan.segments, placed, length, fps))
+
+
+def _moved(a: View | None, b: View | None) -> bool:
+    """They sit somewhere else now. Where the video jumps anyway, the crop can move with them."""
+    return bool(a and b and a.face and b.face and abs(a.face[0] - b.face[0]) > 0.3 * a.face[2])
 
 
 def _close(a: View | None, b: View | None) -> bool:

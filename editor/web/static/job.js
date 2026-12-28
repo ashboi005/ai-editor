@@ -206,7 +206,8 @@ const personName = id => id === "all" ? "everyone" : (S.people?.list || []).find
 let peopleShown = "";
 function renderPeople() {
   const box = $("#people"), talk = (S.clips || []).filter(c => c.role === "talk"), ready = !!S.plan && S.status.state !== "archived" && !["processing", "queued"].includes(S.status.state);
-  const key = JSON.stringify([S.people, talk.map(c => c.frame), ready]);
+  const follows = talk.some(c => c.frame === "speaker"), cuts = (S.segments || []).filter(s => s.auto && s.show).length;
+  const key = JSON.stringify([S.people, talk.map(c => c.frame), ready, cuts]);
   if (key === peopleShown || box.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement.type !== "checkbox") return;
   peopleShown = key;
   if (!S.people) {
@@ -216,7 +217,9 @@ function renderPeople() {
   }
   const lost = S.people.list.some(p => p.words && !p.placed);
   box.innerHTML = `
-    <label class="chk"><input type="checkbox" data-follow ${talk.some(c => c.frame === "speaker") ? "checked" : ""} ${ready ? "" : "disabled"}> Crop to whoever is talking</label>
+    <label class="chk"><input type="checkbox" data-follow ${follows ? "checked" : ""} ${ready ? "" : "disabled"}> Crop to whoever is talking</label>
+    ${follows ? `<div class="row wrap" style="margin:6px 0" title="Now and then the picture cuts to someone laughing or reacting, or to the whole call. Pressing again replaces only these cuts."><span class="grow">Cut to reactions <span class="muted small" data-cuts>${cuts ? `${cuts} now` : ""}</span></span>
+      ${[["none", "Off"], ["some", "Some"], ["lots", "Lots"]].map(([v, l]) => `<button class="small" data-camera="${v}" ${ready && (cuts || v !== "none") ? "" : "disabled"}>${l}</button>`).join("")}</div>` : ""}
     ${lost ? '<p class="muted small" style="margin:6px 0">Press ◎ to mark where someone is in the picture, so it can crop to them.</p>' : ""}
     ${S.people.list.map(p => `<div class="person" data-person="${esc(p.id)}" style="--pc:${personColor(p.id)}">
       ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : '<span class="nopic">♪</span>'}
@@ -230,6 +233,10 @@ $("#people").addEventListener("click", async e => {
   if (e.target.closest("[data-findpeople]")) {
     const b = e.target; b.disabled = true; b.textContent = "Looking for people… (up to a minute)";
     await mutate("/people"); peopleShown = ""; renderPeople();
+  } else if (e.target.dataset.camera) {
+    $("#people").querySelectorAll("[data-camera]").forEach(b => b.disabled = true);
+    $("#people [data-cuts]").textContent = "Watching everyone…";
+    await mutate("/camera", { amount: e.target.dataset.camera }); peopleShown = ""; renderPeople();
   } else if (e.target.closest("[data-firstword]")) {
     e.preventDefault();
     const w = S.words.find(w => w.who === pid && !w.cut); if (w) jumpTo(w.id);

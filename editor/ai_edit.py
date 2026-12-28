@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, cast, edits, history, llm, people, transcribe
+from editor import agy, camera, cast, edits, history, llm, people, transcribe
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
-       "caption_style", "pace", "show", "who", "name", "pause", "unsupported"]
+       "caption_style", "pace", "show", "who", "name", "pause", "camera", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
 SCHEMA = {
@@ -67,6 +67,7 @@ Words:
 Picture:
 - frame: how a talk clip is framed. target = clip id, text = "fill" (crop) | "fitblur" (whole frame over blur) | "speaker" (cropped to whoever is talking; only when People are listed).
 - show: crop the picture to one person while words are spoken, whoever says them ("show Riya's reaction here"). ids = [first, last word id], target = person id | "all" (the whole picture, everyone) | "" (back to normal).
+- camera: camera cuts for the whole call, chosen automatically: the picture stays on whoever talks and now and then cuts to someone reacting or to everyone ("show more reactions", "don't stay on one person the whole time", "only the speaker"). text = none | some | lots. For one certain moment use show instead.
 - who: correct who says words ("this line is Riya, not Kabir"). ids = every word id, target = person id.
 - name: name a person ("person 2 is Rahul"). target = person id, text = the name.
 - layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words).
@@ -148,7 +149,7 @@ def _context(job: Job) -> str:
     seg_lines = "\n".join(
         f"{s.id}: words {s.from_word}-{s.to_word} {s.layout}"
         + (f" media={s.media}" if s.media else "")
-        + (f" show={s.show}" if s.show else "")
+        + (f" show={s.show}{' (automatic camera cut)' if s.auto else ''}" if s.show else "")
         + (f" zoom={s.zoom:g} {s.zoom_style} at={s.zoom_at or 'face'}" if s.zoom > 1 else "")
         for s in plan.segments) or "(none)"
     ov_lines = "\n".join(
@@ -208,6 +209,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "show" and ids and (target in person_ids or target in ("", "all")):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "target": target})
+        elif kind == "camera" and text.lower() in ("none", "some", "lots") and person_ids:
+            good.append({"op": kind, "text": text.lower()})
         elif kind == "who" and ids and target in person_ids:
             good.append({"op": kind, "ids": ids, "target": target})
         elif kind == "name" and text and target in person_ids:
@@ -301,6 +304,8 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.tighten(job, *op["ids"], op.pop("heard", None))
     elif kind == "show":
         cast.show(job, *op["ids"], target)
+    elif kind == "camera":
+        camera.remix(job, text)
     elif kind == "who":
         cast.assign(job, op["ids"], target)
     elif kind == "name":

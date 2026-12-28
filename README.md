@@ -105,6 +105,7 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **People** (calls and podcasts):
   - **Find people** sees who is talking (the green border in a Discord call, otherwise the voices) and writes it next to the words. New call videos do this by themselves; without a border, press the button.
   - *Crop to whoever is talking* cuts the picture to that person's tile. Turns under about a second don't move it. Record in Discord's grid view if you can: the small tiles under a big one are blurry when enlarged. The more pixels, the sharper: in OBS set *Output (Scaled) Resolution* to 2560x1440 or more and a bitrate of 15 Mbps or higher (up to 2560 wide is kept).
+  - **Cut to reactions** (Off / Some / Lots): now and then the picture leaves whoever talks for someone laughing or throwing their hands up, or for the whole call. New calls get "Some"; the upload form has it as *Reactions in calls*. Each cut is on the timeline, where it can be moved or removed; pressing again replaces only the automatic ones. "Show more reactions" in the AI box works too.
   - Names are read from the tiles when they show, and shared between clips of one recording. Type one yourself, or give two people the same name to make them one.
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).

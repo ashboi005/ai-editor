@@ -15,6 +15,7 @@ import webbrowser
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -22,7 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import cast, edits, export, llm, purge, sessions, subtitles, timeview
+from editor import camera, cast, edits, export, llm, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -119,6 +120,10 @@ class ShowBody(BaseModel):
     from_word: int
     to_word: int
     show: str = ""          # a person's id, "all", or "" = whoever talks
+
+
+class CameraBody(BaseModel):
+    amount: Literal["none", "some", "lots"]
 
 
 class SpanBody(BaseModel):
@@ -698,6 +703,10 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.post("/api/jobs/{job_id}/show")
     def post_show(job_id: str, body: ShowBody):
         return edit(full_edit(job_id), cast.show, body.from_word, body.to_word, body.show)
+
+    @app.post("/api/jobs/{job_id}/camera")
+    def post_camera(job_id: str, body: CameraBody):
+        return edit(full_edit(job_id), camera.remix, body.amount)
 
     @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
     def delete_segment(job_id: str, seg_id: str):

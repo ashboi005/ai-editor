@@ -6,6 +6,7 @@ import hashlib
 import logging
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from editor import agy, cuts, director, faces, history, llm, loudness, music, people, polish, ff
@@ -79,7 +80,7 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
     """Fingerprint of everything a render shows (undoing back to it gives the same one)."""
     # Fields that came later are left out while unused, or every older preview would count as outdated.
     # Who says a word only shows if the picture follows them: that is what the views say.
-    unused = {"segments": {i: {"show"} for i, s in enumerate(plan.segments) if s.show is None}}
+    unused = {"segments": {i: {"auto"} | ({"show"} if s.show is None else set()) for i, s in enumerate(plan.segments)}}
     parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),
              *(c.model_dump_json() for c in clips), *(w.model_dump_json(exclude={"who"}) for w in words)]
     fps = settings().video.fps
@@ -277,7 +278,18 @@ def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> 
 def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, stats: dict) -> dict:
     words, plan = job.load("words.json", list[Word]), job.load("plan.json", EditPlan)
     job.set_status("processing", "plan", "Planning layouts, images and music")
-    plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm, brief=briefs.load(job))
+    brief = briefs.load(job)
+    from editor import camera  # late import: it builds on edits, which imports this module
+    with ThreadPoolExecutor(1, thread_name_prefix="camera") as pool:
+        found = people.load(job) if brief.camera != "none" and any(c.frame == "speaker" for c in clips) else None
+        watching = pool.submit(camera.watch, job, clips, plan.ranges, found) if found else None
+        plan, planner = visual.make_plan(job, clips, words, plan, use_llm=use_llm, brief=brief)
+        if watching:
+            try:
+                if camera.mix(job, clips, words, plan, brief.camera, watching.result()):
+                    camera.save_heads(job, watching.result())
+            except Exception as e:  # noqa: BLE001 - the picture stays on whoever talks
+                log.warning("Camera cuts skipped: %s", e)
     # Card ids never repeat within a job: old cards stay on disk so undo can show them.
     used = max((int(a.overlay[1:]) for a in load_assets(job).values()
                 if a.overlay and a.overlay[1:].isdigit()), default=0)

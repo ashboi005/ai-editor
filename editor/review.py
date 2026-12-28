@@ -70,6 +70,7 @@ Look for, in priority order:
 3. Wrong captions: misheard words (the transcriber mangles Hinglish and brand names: "Humbet"->"hum baat", "Kanaya"->"ka naya", "ps five"->"PS5"), English translations of Hindi, wrong brand casing, anything in Devanagari (captions are always Roman letters) -> caption (one word id each; put merged words into one id).
 4. Visual problems seen in the frames: one brand's logo while the speaker means a category ("AI tools") -> search_image with comma-separated names ("OpenAI, Claude, Gemini"); image card showing the wrong thing / a different brand than spoken / unreadable / covering the face or captions; a layout showing unrelated media; a screenshot shown at the wrong moment -> swap_image, search_image, remove_image, layout, remove_layout.
 5. Hook: missing, misleading or weak -> hook.
+In calls the picture follows whoever talks. A layout with show=<person> or show=all is a deliberate camera cut to someone reacting, or to the whole call: that the person shown isn't the one talking is not a mistake, never remove it for that.
 Ignore the quality of the source footage itself (test patterns, lighting, camera) - judge only the editing.
 
 Operations (fields that don't apply: ids = [], text = "", target = ""):
@@ -124,7 +125,7 @@ def build_context(job: Job) -> tuple[str, list[tuple[float, str]]]:
         span = word_span(placed, length, s.from_word, s.to_word)
         when = f"{span[0]:.1f}-{span[1]:.1f}s" if span else "(words cut)"
         seg_lines.append(f"{s.id}: words {s.from_word}-{s.to_word} ({when}) {s.layout}"
-                         + (f" media={s.media}" if s.media else "") + (f" zoom={s.zoom:g} {s.zoom_style}" if s.zoom > 1 else ""))
+                         + (f" media={s.media}" if s.media else "") + (f" show={s.show}" if s.show else "") + (f" zoom={s.zoom:g} {s.zoom_style}" if s.zoom > 1 else ""))
         if span:
             shots.append(((span[0] + span[1]) / 2, f"layout {s.id}"))
     ov_lines = []

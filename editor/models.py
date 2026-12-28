@@ -131,6 +131,7 @@ class Segment(BaseModel):
     zoom_style: str = "smooth"   # smooth | impact | slow_in | slow_out | cut (see zoom.py)
     zoom_at: list[float] | None = None  # [x, y] of the point to zoom to (0-1); None = the face
     show: str | None = None      # id of the person the picture is cropped to, or "all" = the whole picture
+    auto: bool = False           # a camera cut made by camera.py, replaced when the camera is mixed again
 
 
 class Overlay(BaseModel):

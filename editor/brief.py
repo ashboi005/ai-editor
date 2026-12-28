@@ -32,6 +32,7 @@ class Brief(BaseModel):
     look: Look = Field(default_factory=Look)
     zooms: Amount = "some"
     images: Amount = "some"
+    camera: Amount = "some"          # calls: cuts to people reacting and to the whole call
     music: str = "auto"              # auto | off | a file name in the music library
     music_db: float = Field(MUSIC_DB, ge=-40, le=-6)
     prompt: str = Field("", max_length=2000)

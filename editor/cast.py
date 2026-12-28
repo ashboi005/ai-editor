@@ -109,6 +109,9 @@ def rename(job: Job, pid: str, name: str) -> EditPlan:
                 for s in spots:
                     s.who = pid if s.who == same.id else s.who
             found.places[pid] = {**found.places.pop(same.id, {}), **found.places.get(pid, {})}
+            for heads in found.heads.values():
+                if same.id in heads:
+                    heads[pid] = sorted(heads.get(pid, []) + heads.pop(same.id))
             found.people.remove(same)
             job.save("words.json", words)
             plan = job.load("plan.json", EditPlan)
@@ -154,7 +157,7 @@ def show(job: Job, from_word: int, to_word: int, target: str) -> EditPlan:
             raise EditError("It isn't known where this person is in the picture. Mark their place first.")
 
     def fn(plan: EditPlan) -> None:
-        change_range(plan, words, a, b, {"show": target or None})
+        change_range(plan, words, a, b, {"show": target or None, "auto": False})
     return edit_plan(job, f"Show {target or 'whoever talks'} on words {a}-{b}", fn)
 
 

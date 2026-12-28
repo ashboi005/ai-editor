@@ -88,6 +88,7 @@ function briefForm(box, prefs, start, inClips = false) {
         <label>Pace <select data-f="pace">${opts([["relaxed", "Relaxed (natural pauses)"], ["normal", "Normal"], ["snappy", "Snappy (almost no pauses)"]], b.pace)}</select></label>
         <label>Zooms <select data-f="zooms">${opts([["none", "None"], ["some", "Some"], ["lots", "Lots"]], b.zooms)}</select></label>
         <label>Pop-up images <select data-f="images">${opts([["none", "None"], ["some", "Some"], ["lots", "Lots"]], b.images)}</select></label>
+        <label title="In calls, the picture follows whoever talks. Now and then it can cut to someone laughing or reacting, or to everyone.">Reactions in calls <select data-f="camera">${opts([["none", "Only who talks"], ["some", "Some"], ["lots", "Lots"]], b.camera)}</select></label>
         <label>Music <select data-f="music">${opts([["auto", "AI picks a song"], ["off", "No music"], ...prefs.tracks.map(t => [t.file, t.title])], b.music)}</select></label>
         <label>Music level <select data-f="music_db">${opts([["-22", "Subtle"], ["-16", "Normal"], ["-10", "Loud"],
           ...(["-22", "-16", "-10"].includes(String(b.music_db)) ? [] : [[String(b.music_db), b.music_db + " dB (yours)"]])], String(b.music_db))}</select></label>
@@ -111,7 +112,7 @@ function briefForm(box, prefs, start, inClips = false) {
     value() {
       const len = f("length").value, target = len === "custom" ? +f("target_s").value || 60 : +len || 60;
       return { length: ["keep", "tighten"].includes(len) ? len : "target", target_s: Math.max(10, Math.min(1800, Math.round(target))),
-               pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, music: f("music").value, music_db: +f("music_db").value,
+               pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, camera: f("camera").value, music: f("music").value, music_db: +f("music_db").value,
                prompt: f("prompt").value.trim(), check_cut: f("check_cut").checked,
                look: { style: look.style, color: f("color").value.toUpperCase(), size: f("size").value } };
     },

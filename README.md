@@ -114,6 +114,7 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
+  - **Listen again** (select words first): when captions don't match what is said, the AI hears that line again, knowing what it is about, and rewrites them. What stays unclear gets no caption instead of a wrong one. Lines the AI box brings back are checked like this by themselves when the first transcription was guessing.
   - Notes without a fix go to the AI once more by themselves (`auto_fix_notes`), with a second hearing of that moment. **Fix it** does that by hand; if nothing can be done it says why.
 - **Ask AI:**
   - captions, cuts, layouts, zooms, images and music in plain English or Hinglish

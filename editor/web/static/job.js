@@ -474,6 +474,7 @@ function updateSelbar() {
   $("#bcut").disabled = !ready || !words.length || nCut === words.length;
   $("#brestore").disabled = !ready || !nCut;
   $("#bedit").disabled = !ready || !words.length;
+  $("#blisten").disabled = !ready || !words.length || words.length > 60 || busy;
   renderSelbar2();
   TL.onSel();
 }
@@ -590,6 +591,12 @@ function editCaption() {
 $("#bcut").onclick = cutSel;
 $("#brestore").onclick = restoreSel;
 $("#bedit").onclick = editCaption;
+$("#blisten").onclick = async e => {
+  const b = e.target; b.disabled = true; b.textContent = "Listening…";
+  const r = await mutate("/listen", { ids: [...sel].sort((x, y) => x - y) });
+  b.textContent = "Listen again"; b.disabled = !sel.size;
+  if (r) showBanner(r.notes.length ? r.notes.join(" ") : "Captions checked against what is said.");
+};
 $("#undo").onclick = async () => {
   const r = await mutate("/undo");
   if (r?.undone) log("note", `Undid: ${r.undone}`);

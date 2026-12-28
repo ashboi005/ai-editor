@@ -13,7 +13,7 @@ from typing import Callable
 
 from rapidfuzz import fuzz
 
-from editor import assets, cuts, history, people, picker
+from editor import assets, cuts, history, people, picker, transcribe
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
@@ -68,6 +68,80 @@ def edit_words(job: Job, *, cut: list[int] = (), restore: list[int] = (),
         forget_trims(job, words, set(cut), set(restore))
         job.save("words.json", words)
         return plan_from_words(job, clips, words)
+
+
+SHAKY = 0.6          # the transcriber was guessing when it was less sure than this
+
+
+def shaky(ws: list[Word]) -> bool:
+    """A line whose words were mostly guessed, or at least too many of them."""
+    return len(ws) > 2 and sum(w.conf < SHAKY for w in ws) >= max(2, 0.2 * len(ws))
+
+
+def lines_of(words: list[Word], ids) -> list[list[Word]]:
+    """These words as stretches of one person talking without a longer break."""
+    out: list[list[Word]] = []
+    for w in sorted((w for w in words if w.id in set(ids)), key=lambda w: w.id):
+        last = out[-1][-1] if out else None
+        if last and last.clip == w.clip and last.who == w.who and w.start - last.end < 1.0 and w.end - out[-1][0].start < 12:
+            out[-1].append(w)
+        else:
+            out.append([w])
+    return out
+
+
+def listen(job: Job, ids: list[int]) -> list[dict]:
+    """Hear these words again, line by line: [{"ids", "text", "guesses"}], for recaption()."""
+    clips, words = _load(job)
+    by_id = {c.id: c for c in clips}
+    out = []
+    for line in lines_of(words, ids)[:6]:
+        around = [w for w in words if w.clip == line[0].clip]
+        before = " ".join(w.shown for w in around if w.id < line[0].id)[-300:]
+        after = " ".join(w.shown for w in around if w.id > line[-1].id)[:200]
+        try:
+            said, guesses = transcribe.listen_closely(job, by_id[line[0].clip], line[0].start, line[-1].end, before, after)
+        except (transcribe.TranscribeError, RuntimeError) as e:
+            raise EditError(str(e))
+        out.append({"ids": [w.id for w in line], "text": said, "guesses": guesses})
+    if not out:
+        raise EditError("Select the words first.")
+    return out
+
+
+def recaption(job: Job, heard: list[dict], label: str = "Listen again") -> list[str]:
+    """Captions as they were heard this time, on the words that are there. What stayed unclear gets
+    no caption, and is reported, rather than a wrong one."""
+    notes = []
+    with job.lock:
+        clips, words = _load(job)
+        by_id = {w.id: w for w in words}
+        history.snapshot(job, label)
+        for h in heard:
+            line = [by_id[i] for i in h["ids"] if i in by_id]
+            new = h["text"]
+            if not line or not any(new):
+                notes.append("I couldn't make out what's said there" + (f": maybe “{'” or “'.join(dict.fromkeys(h['guesses']))}”." if h["guesses"] else "."))
+                continue
+            slots: list[list[str]] = [[] for _ in line]
+            # Words that are the same stay in their place, the ones between spread out evenly.
+            marks = [(-1, -1), *((i, j) for i, j in transcribe.pairs([w.text for w in line], new, lambda x, y: fuzz.ratio(norm(x), norm(y)) if y else 0, 85)
+                                 if i is not None and j is not None), (len(line), len(new))]
+            for (i0, j0), (i1, j1) in zip(marks, marks[1:]):
+                room, extra = i1 - i0 - 1, new[j0 + 1:j1]
+                for k, t in enumerate(extra):
+                    at = i0 + 1 + (k * room // max(room, len(extra)) if room else -1)
+                    slots[max(0, min(len(line) - 1, at))].append(t)
+                if i1 < len(line):
+                    slots[i1].append(new[j1])
+            for w, ts in zip(line, slots):
+                text = " ".join(t for k, t in enumerate(ts) if t and (k == 0 or t != ts[k - 1]))
+                w.display = None if text == w.text else text
+            if h["guesses"]:
+                notes.append(f"Part of that line is too unclear, so it has no caption. It sounds like “{'” or “'.join(dict.fromkeys(h['guesses']))}”: type in what's right.")
+        job.save("words.json", words)
+        plan_from_words(job, clips, words)
+    return notes
 
 
 def set_frame(job: Job, clip_id: str, frame: str, label: str | None = None) -> EditPlan:

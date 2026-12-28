@@ -100,6 +100,98 @@ def hear_again(job: Job, clip: Clip, start: float, end: float) -> dict[str, list
             return {n: ws for n, ws in zip(PROVIDERS, pool.map(one, PROVIDERS)) if ws}
 
 
+LISTEN_SCHEMA = {
+    "type": "object",
+    "properties": {"words": {"type": "array", "items": {
+        "type": "object", "properties": {"text": {"type": "string"}, "sure": {"type": "integer"}},
+        "required": ["text", "sure"], "additionalProperties": False}}},
+    "required": ["words"], "additionalProperties": False,
+}
+LISTEN_SYSTEM = """You transcribe one short line of informal Hinglish (Hindi and English mixed) that automatic transcribers got wrong because it is quiet, mumbled or spoken over.
+Listen to every syllable. The lines before and after tell you what they are talking about: what is said has to make sense there, but write only what you really hear, never what would merely fit.
+Return every word of the line in order, in Roman letters the way people text ("yeh baat", "kahan se", "nahi"), English words in English, no translation. sure = 0-100 for each word; below 60 when you are guessing."""
+
+
+def listen_closely(job: Job, clip: Clip, start: float, end: float, before: str = "", after: str = "") -> tuple[list[str], list[str]]:
+    """What is said in a line the transcribers can't make out, by two models that hear sound and know
+    what the talk is about: one in Antigravity, one of Gemini's API. Returns (words, "" where they don't agree; what those might be)."""
+    from rapidfuzz import fuzz
+
+    from editor import agy, llm
+    if not clip.audio or not (job.dir / clip.audio).exists():
+        raise TranscribeError("This video has no sound of its own to listen to.")
+    a, b = max(0.0, start - 0.25), end + 0.35
+    with tempfile.TemporaryDirectory(dir=job.dir) as d:
+        wav = Path(d) / "line.wav"
+        # Quiet parts louder, hiss away, and a bit slower.
+        ff.run(["-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(job.dir / clip.audio), "-af",
+                "highpass=f=90,afftdn=nr=12,atempo=0.75,dynaudnorm=f=200:g=11:m=25", "-ac", "1", "-ar", "16000", str(wav)])
+        sound = wav.read_bytes()
+    about = f"Said before: {before or '(nothing)'}\nSaid after: {after or '(nothing)'}\nThe line, slowed down:"
+    t = settings().transcribe
+
+    def by_agy() -> dict:
+        with tempfile.TemporaryDirectory(dir=job.dir) as d:
+            (Path(d) / "line.wav").write_bytes(sound)
+            return agy.ask("Read instructions.md and context.md, then listen to line.wav, all in the current folder. "
+                           "Answer with the JSON object described in instructions.md.", LISTEN_SYSTEM, f"{about} line.wav", LISTEN_SCHEMA,
+                           Path(d), model=t.get("listen_agy_model", "gemini-helium-low"), timeout=60, urgent=True)[0]
+
+    def by_api() -> dict:
+        return llm.gemini_vision(LISTEN_SYSTEM, [(about, sound)], LISTEN_SCHEMA, "line", models=t.get("listen_models"), timeout=20)[0]
+
+    def one(ask) -> list[tuple[str, int]] | None:
+        try:
+            data = ask()
+            return [(t, int(w.get("sure") or 0)) for w in data.get("words", []) for t in romanize(str(w.get("text", ""))).split()]
+        except llm.LLMUnavailable as e:
+            log.warning("Couldn't listen closely: %s", e)
+            return None
+    with ThreadPoolExecutor(2) as pool:
+        heard = [h for h in pool.map(one, (by_agy, by_api)) if h]
+    if not heard:
+        raise TranscribeError("The AI that listens isn't available right now. Try again in a few minutes.")
+    first = heard[0]
+    if len(heard) == 1:
+        out = [t if sure >= 80 else "" for t, sure in first]
+        return out, [] if all(out) else [" ".join(t for t, _ in first)]
+    second = heard[1]
+    same = pairs([t for t, _ in first], [t for t, _ in second], lambda x, y: fuzz.ratio(_plain(x), _plain(y)))
+    out = ["" if j is None or min(first[i][1], second[j][1]) < 60 else first[i][0] for i, j in same if i is not None]
+    unclear = any(not t for t in out) or any(i is None for i, _ in same)
+    return out, [" ".join(t for t, _ in h) for h in heard] if unclear else []
+
+
+def _plain(t: str) -> str:
+    """Spellings of the same Hindi word count as one: yeh/ye, laaya/laya."""
+    t = "".join(c for c in t.lower() if c.isalnum())
+    for x, y in (("aa", "a"), ("ee", "i"), ("oo", "u")):
+        t = t.replace(x, y)
+    return t[:-1] if len(t) > 2 and t.endswith("h") else t
+
+
+def pairs(a: list[str], b: list[str], like, least: float = 66) -> list[tuple[int | None, int | None]]:
+    """Line up two versions of a sentence, word by word; None where the other has nothing like it."""
+    n, m = len(a), len(b)
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            s = like(a[i], b[j])
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], best[i + 1][j + 1] + s if s >= least else 0)
+    out, i, j = [], 0, 0
+    while i < n or j < m:
+        if i < n and j < m and like(a[i], b[j]) >= least and best[i][j] == best[i + 1][j + 1] + like(a[i], b[j]):
+            out.append((i, j))
+            i, j = i + 1, j + 1
+        elif j >= m or i < n and best[i][j] == best[i + 1][j]:
+            out.append((i, None))
+            i += 1
+        else:
+            out.append((None, j))
+            j += 1
+    return out
+
+
 def load_fixture(fixture: Path, talk: list[Clip]) -> dict[str, list[dict]]:
     """Fixture JSON: {"c1": [{"text":..,"start":..,"end":..}, ...], "c2": [...]}"""
     data = json.loads(fixture.read_text(encoding="utf-8"))

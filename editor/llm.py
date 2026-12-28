@@ -96,8 +96,8 @@ _spent: dict[str, float] = {}     # model -> when it may be asked again; free qu
 
 def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: dict, name: str,
                   models: list[str] | None = None, timeout: float | None = None) -> tuple[dict, str]:
-    """One request with images to Gemini's API, trying the [review] gemini_models in order.
-    `content` is (text, JPEG bytes or None) in reading order."""
+    """One request with images or sound to Gemini's API, trying the [review] gemini_models in order.
+    `content` is (text, JPEG or WAV bytes or None) in reading order."""
     import base64
 
     from editor import agy  # late import: agy builds on this module
@@ -108,7 +108,9 @@ def gemini_vision(system: str, content: list[tuple[str, bytes | None]], schema: 
     parts: list[dict] = []
     for text, jpeg in content:
         parts.append({"type": "text", "text": text})
-        if jpeg:
+        if jpeg and jpeg[:4] == b"RIFF":
+            parts.append({"type": "input_audio", "input_audio": {"data": base64.b64encode(jpeg).decode(), "format": "wav"}})
+        elif jpeg:
             parts.append({"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}})
     errors = []

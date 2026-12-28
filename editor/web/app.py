@@ -126,6 +126,10 @@ class CameraBody(BaseModel):
     amount: Literal["none", "some", "lots"]
 
 
+class ListenBody(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
 class SpanBody(BaseModel):
     clip: str
     start: float            # seconds, in the clip's own time
@@ -602,6 +606,16 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         except edits.EditError as e:
             raise HTTPException(400, str(e))
         return state(job)
+
+    @app.post("/api/jobs/{job_id}/listen")
+    def post_listen(job_id: str, body: ListenBody):
+        """Captions that don't match: hear those words again and write down what is really said."""
+        job = get_job(job_id)
+        try:
+            notes = edits.recaption(job, edits.listen(job, body.ids))
+        except edits.EditError as e:
+            raise HTTPException(400, str(e))
+        return {**state(job), "notes": notes}
 
     @app.post("/api/jobs/{job_id}/clips/{clip_id}")
     def post_frame(job_id: str, clip_id: str, body: FrameBody):

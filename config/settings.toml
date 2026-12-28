@@ -27,6 +27,9 @@ deepgram_model = "nova-3"
 # "multi" = code-switched Hinglish. Use "en" for pure English videos.
 language = "multi"
 groq_whisper_model = "whisper-large-v3-turbo"
+# "Listen again": Antigravity and one of these API models hear an unclear line, and what it is about.
+listen_agy_model = "gemini-helium-low"
+listen_models = ["gemini-3.5-flash", "gemini-3-flash-preview"]
 
 [clean]
 # Gaps between words longer than this (seconds) are tightened.

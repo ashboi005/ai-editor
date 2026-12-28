@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
-       "caption_style", "pace", "show", "who", "name", "pause", "camera", "unsupported"]
+       "caption_style", "pace", "show", "who", "name", "pause", "camera", "listen", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
 SCHEMA = {
@@ -61,6 +61,7 @@ Words:
 - pause: shorten the pause after a word without losing a word. ids = [the word before the pause, the word after it].
 - restore: bring back removed words. ids = word ids currently CUT.
 - caption: change how ONE word appears in captions. ids = [word id], text = new caption text ("" hides that word's caption, e.g. stray letters of a misheard word). Audio doesn't change.
+- listen: the captions of a line don't match what is said and the right words aren't known from the request ("Riya's captions are all wrong here"). ids = [first, last word id]. Software then listens to that line again and rewrites its captions; never make up the words yourself. Lines you restore are checked this way by themselves.
 - caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size>", leave out what shouldn't change. styles: highlight = 1-3 words, the spoken one coloured | plain = 1-3 words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. Example: "single #FFFFFF l".
 - pace: how much of the pauses between words stays in the whole video. text = relaxed | normal | snappy.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
@@ -205,6 +206,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "text": text})
         elif kind == "layout" and ids and text in LAYOUTS and (text == "face" or target in media_ids):
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
+        elif kind == "listen" and ids:
+            good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "pause" and len(set(ids)) > 1:
             good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "show" and ids and (target in person_ids or target in ("", "all")):
@@ -280,7 +283,7 @@ def _volume(text: str, current: float) -> float:
     return float(t.replace("db", "").strip())
 
 
-def _apply_one(job: Job, op: dict) -> None:
+def _apply_one(job: Job, op: dict) -> list[str] | None:
     kind, text, target = op["op"], op.get("text", ""), op.get("target", "")
     if kind == "hook":
         edits.set_hook(job, text)
@@ -304,6 +307,10 @@ def _apply_one(job: Job, op: dict) -> None:
         edits.tighten(job, *op["ids"], op.pop("heard", None))
     elif kind == "show":
         cast.show(job, *op["ids"], target)
+    elif kind == "listen":
+        if op.get("missing"):
+            raise EditError(op.pop("missing"))
+        return edits.recaption(job, op.pop("heard"))
     elif kind == "camera":
         camera.remix(job, text)
     elif kind == "who":
@@ -350,7 +357,21 @@ def _apply_one(job: Job, op: dict) -> None:
 def look_up(job: Job, ops: list[dict]) -> None:
     """Find the things zooms ask for in the picture, and listen again where a pause hides inside of
     a word, before anything is changed or locked."""
-    clips, words = _load(job) if any(o["op"] == "pause" for o in ops) else ([], [])
+    clips, words = _load(job) if any(o["op"] in ("pause", "restore", "listen") for o in ops) else ([], [])
+    # Words the AI left out never had their captions checked. Where the transcriber was guessing,
+    # bringing them back would show its guess.
+    typed = {i for o in ops if o["op"] == "caption" for i in o["ids"]}
+    back = {i for o in ops if o["op"] == "restore" for i in o["ids"]}
+    ops += [{"op": "listen", "ids": [ws[0].id, ws[-1].id], "also": True} for ws in edits.lines_of(words, back)
+            if edits.shaky(ws) and not typed & {w.id for w in ws} and not any(w.display is not None for w in ws)][:3]
+    for o in [o for o in ops if o["op"] == "listen"]:
+        try:
+            o["heard"] = edits.listen(job, [w.id for w in words if o["ids"][0] <= w.id <= o["ids"][1] and (not w.cut or w.id in back)])
+        except EditError as e:
+            if o.pop("also", False):        # nobody asked for it
+                ops.remove(o)
+            else:
+                o["missing"] = str(e)
     for o in ops:
         w = next((w for w in words if o["op"] == "pause" and w.id >= o["ids"][0] and not w.cut), None)
         if w and edits.long_word(w):
@@ -397,7 +418,7 @@ def apply_ops(job: Job, ops: list[dict], label: str) -> list[str]:
             if op["op"] in WORD_OPS:
                 continue
             try:
-                _apply_one(job, op)
+                notes += _apply_one(job, op) or []
             except EditError as e:
                 notes.append(str(e))
     return notes

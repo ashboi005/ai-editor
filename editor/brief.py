@@ -36,6 +36,7 @@ class Brief(BaseModel):
     music: str = "auto"              # auto | off | a file name in the music library
     music_db: float = Field(MUSIC_DB, ge=-40, le=-6)
     prompt: str = Field("", max_length=2000)
+    reduce_echo: bool = False        # clean the voice of room echo (dereverb.py)
     check_cut: bool = False          # stop after the cut so the user can look at it first
 
 

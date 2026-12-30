@@ -13,7 +13,7 @@ from typing import Callable
 
 from rapidfuzz import fuzz
 
-from editor import assets, cuts, fonts, history, people, picker, transcribe
+from editor import assets, cuts, dereverb, fonts, history, people, picker, transcribe
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
@@ -205,6 +205,18 @@ def set_look(job: Job, *, style: str | None = None, color: str | None = None, si
             new.place = place
         plan.look = new
     return edit_plan(job, label, fn)
+
+
+def set_dry(job: Job, on: bool) -> EditPlan:
+    """Use the voice with less echo, or the sound as recorded. The first time takes a few seconds per minute."""
+    if on:
+        try:
+            dereverb.prepare(job, job.load("clips.json", list[Clip]))
+        except (RuntimeError, OSError) as e:
+            raise EditError(str(e))
+    with job.lock:
+        job.save("brief.json", briefs.load(job).model_copy(update={"reduce_echo": on}))     # a redo keeps it
+        return edit_plan(job, "Less echo" if on else "Sound as recorded", lambda plan: setattr(plan, "dry", on))
 
 
 def set_pace(job: Job, pace: str, label: str | None = None) -> EditPlan:
@@ -794,7 +806,7 @@ def ui_state(job: Job) -> dict:
                         for w in words]
         out["plan"] = {"version": plan.version, "duration": round(total(plan.ranges), 2),
                        "cuts": len(plan.ranges), "hook_text": plan.hook_text,
-                       "hook_options": plan.hook_options, "look": plan.look.model_dump(), "pace": plan.pace,
+                       "hook_options": plan.hook_options, "look": plan.look.model_dump(), "dry": plan.dry, "pace": plan.pace,
                        "language": plan.language}
         if (found := people.load(job)) is not None:
             out["people"] = people.ui(job, found, words)

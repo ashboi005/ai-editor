@@ -185,6 +185,10 @@ class LookBody(BaseModel):
     place: str | None = None        # captions-only videos: "" (usual) | top | middle | bottom
 
 
+class EchoBody(BaseModel):
+    on: bool
+
+
 class CaptionsBody(BaseModel):
     language: str
     prompt: str | None = None
@@ -690,6 +694,13 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.post("/api/jobs/{job_id}/pace")
     def post_pace(job_id: str, body: PaceBody):
         return edit(full_edit(job_id), edits.set_pace, body.pace)
+
+    @app.post("/api/jobs/{job_id}/echo")
+    def post_echo(job_id: str, body: EchoBody):
+        job = full_edit(job_id)
+        if job.status().get("state") in ("queued", "processing"):
+            raise HTTPException(409, "This video is still being edited.")
+        return edit(job, edits.set_dry, body.on)
 
     @app.post("/api/jobs/{job_id}/finish")
     def post_finish(job_id: str):

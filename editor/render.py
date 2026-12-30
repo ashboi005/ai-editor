@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from editor import cards, faces, ff, loudness, people
+from editor import cards, dereverb, faces, ff, loudness, people
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
@@ -196,7 +196,8 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
             g.add(f"[{idx}:v]setsar=1,fps={fps},split={len(vp)}" + "".join(f"[{x}]" for x in labels))
             talk_v.update(zip(vp, labels))
         labels = [g.label("ta") for _ in ap]
-        g.add(f"[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit={len(ap)}"
+        dry = dereverb.voice(job, clip, plan)
+        g.add(f"[{g.inp('-i', dry) if dry else idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit={len(ap)}"
               + "".join(f"[{x}]" for x in labels))
         talk_a.update(zip(ap, labels))
 

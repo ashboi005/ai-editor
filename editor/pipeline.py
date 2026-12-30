@@ -9,7 +9,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from editor import agy, cuts, director, faces, history, llm, loudness, music, people, polish, ff
+from editor import agy, cuts, dereverb, director, faces, history, llm, loudness, music, people, polish, ff
 from editor import brief as briefs
 from editor import captions as cap
 from editor import plan as visual
@@ -63,6 +63,7 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
         hook_options=prev.hook_options if prev else [],
         look=prev.look if prev else wanted.look,
         pace=pace,
+        dry=prev.dry if prev else wanted.reduce_echo,
         trims=trims,
         splits=prev.splits if prev else [],
     )
@@ -81,6 +82,8 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
     # Fields that came later are left out while unused, or every older preview would count as outdated.
     # Who says a word only shows if the picture follows them: that is what the views say.
     unused = {"segments": {i: {"auto"} | ({"show"} if s.show is None else set()) for i, s in enumerate(plan.segments)}}
+    if not plan.dry:
+        unused["dry"] = True
     unused["look"] = {k for k in ("font", "weight", "outline", "caps") if getattr(plan.look, k) == Look.model_fields[k].default}
     shown = {s.media for s in plan.segments}        # the image box holds more than the video shows
     parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),
@@ -207,7 +210,19 @@ def redo(job: Job, *, use_llm: bool = True, quality: str = "preview", brief: bri
 def _edit(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool, quality: str, t0: float) -> dict:
     """Everything after transcription: the cut (rules, director, captions), then the dressing
     (layouts, images, zooms, music, review). The brief can ask to stop in between."""
-    stats = _cut(job, clips, transcript, use_llm)
+    with ThreadPoolExecutor(1, thread_name_prefix="echo") as side:      # takes a while, so it runs next to the cutting
+        echo = side.submit(dereverb.prepare, job, clips) if briefs.load(job).reduce_echo else None
+        stats = _cut(job, clips, transcript, use_llm)
+        if echo:
+            job.set_status("processing", "echo", "Reducing the echo in your voice")
+            try:
+                echo.result()
+            except Exception as e:  # noqa: BLE001 - the sound as recorded is better than no video
+                log.warning("Echo reduction skipped: %s", e)
+                with job.lock:
+                    plan = job.load("plan.json", EditPlan)
+                    plan.dry = False
+                    job.save("plan.json", plan)
     if use_llm and briefs.load(job).check_cut:
         job.set_status("processing", "render", "Rendering the cut for you to check")
         out = render_job(job, quality)

@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
-from editor import cards, loudness, people
+from editor import cards, dereverb, ff, loudness, people
 from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
@@ -191,7 +191,11 @@ def export_bundle(job: Job) -> Path:
     used = {r.clip for r in plan.ranges} | {s.media for s in plan.segments if s.media}
     for c in clips:
         if c.id in used and c.media and (job.dir / c.media).exists():
-            _link_or_copy(job.dir / c.media, media / Path(c.media).name)
+            if dry := dereverb.voice(job, c, plan):
+                ff.run(["-i", str(job.dir / c.media), "-i", str(job.dir / dry), "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                        "-movflags", "+faststart", str(media / Path(c.media).name)])
+            else:
+                _link_or_copy(job.dir / c.media, media / Path(c.media).name)
     for ov in plan.overlays:
         a = assets.get(ov.asset or "")
         if a and (job.dir / a.path).exists():

@@ -27,7 +27,7 @@ from editor.zoom import MAX_ZOOM, parse_focus
 log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
-       "add_image", "swap_image", "enlarge_image", "search_image", "remove_image", "move_image", "music", "music_volume",
+       "add_image", "swap_image", "enlarge_image", "search_image", "remove_image", "move_image", "music", "music_volume", "echo",
        "caption_style", "pace", "show", "who", "name", "pause", "camera", "listen", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
@@ -93,6 +93,7 @@ The creator's b-roll: clips with ids v1, v2... are videos they added to put over
 - Several videos over one part: one op each, right after one another without a gap. To make one that's already there longer, shorter or move it, use layout again with the new range and the same second it began at, and layout face on words it should leave.
 Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
+- echo: text = "on" = less room echo / reverb in the voice, "off" = the voice as recorded. The music isn't touched.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
 - unsupported: the request needs something not available (changing the order of sentences, sound effects, animations other than zooms, colour grading, footage that isn't among the clips, the sound of b-roll, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
@@ -186,7 +187,7 @@ def _context(job: Job) -> str:
     return (f"Clips:\n{clip_lines}\n\nPeople:\n{folk}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
             f"Music library:\n{library}\n\n"
-            f"{_look_line(plan.look)}\nPace: {plan.pace}\n"
+            f"{_look_line(plan.look)}\nPace: {plan.pace}\nEcho reduction: {'on' if plan.dry else 'off'}\n"
             f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
             f"Transcript:\n{word_lines}")
 
@@ -262,6 +263,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "text": text, "look": look})
         elif kind == "pace" and text.lower() in PACES:
             good.append({"op": kind, "text": text.lower()})
+        elif kind == "echo" and text.lower() in ("on", "off"):
+            good.append({"op": kind, "text": text.lower()})
         elif kind in ("music", "music_volume") and text:
             good.append({"op": kind, "text": text})
         elif kind == "unsupported":
@@ -324,6 +327,8 @@ def _apply_one(job: Job, op: dict) -> list[str] | None:
         edits.set_look(job, **op["look"])
     elif kind == "pace":
         edits.set_pace(job, text)
+    elif kind == "echo":
+        edits.set_dry(job, text == "on")
     elif kind == "layout":
         edits.set_layout(job, *op["ids"], text, media=target or None, media_start=op.get("start", 0.0), closeup=True)
         clips, words = _load(job)

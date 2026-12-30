@@ -114,6 +114,7 @@ In translated lines the words share the line's time, so the highlighted word is 
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
 - **Zoom on anything:** select words and write what to zoom on ("the red car"), or press **Draw a box** and drag around it. The zoom goes to one spot, it doesn't follow something that moves.
+- **Reduce echo and reverb in my voice:** a tickbox on the upload form and under **Music & voice** (or tell the AI box "echo kam karo"). For recordings without a microphone near your mouth. It runs on this PC, takes a few seconds per minute of recording, and leaves the music alone. The original sound is kept: untick it to go back.
 - **Captions & pace:** change the style, font, thickness, size, outline, colour or pace at any time, or tell the AI box ("captions in Impact, thicker outline").
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.

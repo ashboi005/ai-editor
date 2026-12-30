@@ -206,6 +206,7 @@ class EditPlan(BaseModel):
     hook_options: list[str] = Field(default_factory=list)  # suggestions to pick from
     look: Look = Field(default_factory=Look)
     pace: str = "normal"         # how much of the pauses stays: relaxed | normal | snappy
+    dry: bool = False            # the voice with less echo (dereverb.py) instead of the sound as recorded
     trims: list[Trim] = Field(default_factory=list)    # cuts made by hand on the timeline (cuts.py)
     splits: list[Split] = Field(default_factory=list)
     # Set only for captions-only videos (subtitles.py): hinglish | hindi | english.

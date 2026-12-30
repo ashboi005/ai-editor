@@ -139,6 +139,7 @@ function briefForm(box, prefs, start, inClips = false) {
           ...(["-22", "-16", "-10"].includes(String(b.music_db)) ? [] : [[String(b.music_db), b.music_db + " dB (yours)"]])], String(b.music_db))}</select></label>
       </div>
       <div class="blabel">Captions</div><div data-looks>${lookPicker(look)}</div>
+      <label class="check" title="For recordings without a microphone near your mouth, in a room that echoes. Music you add isn't affected."><input type="checkbox" data-f="reduce_echo" ${b.reduce_echo ? "checked" : ""}> Reduce echo and reverb in my voice</label>
       <label class="check"><input type="checkbox" data-f="check_cut" ${b.check_cut ? "checked" : ""}> Let me check the cut before images, zooms and music are added</label>`;
   }
   const f = name => box.querySelector(`[data-f="${name}"]`);
@@ -159,7 +160,7 @@ function briefForm(box, prefs, start, inClips = false) {
       const len = f("length").value, target = len === "custom" ? +f("target_s").value || 60 : +len || 60;
       return { length: ["keep", "tighten"].includes(len) ? len : "target", target_s: Math.max(10, Math.min(1800, Math.round(target))),
                pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, camera: f("camera").value, music: f("music").value, music_db: +f("music_db").value,
-               prompt: f("prompt").value.trim(), check_cut: f("check_cut").checked,
+               prompt: f("prompt").value.trim(), reduce_echo: f("reduce_echo").checked, check_cut: f("check_cut").checked,
                look: { ...look, color: look.color.toUpperCase() } };
     },
   };

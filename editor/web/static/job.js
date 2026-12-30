@@ -405,6 +405,7 @@ function renderOverlays() {
 
 function renderMusic() {
   const box = $("#music");
+  if (!$("#echo").disabled) $("#echo").checked = !!S.plan?.dry;
   if (!S.plan) { fill(box, ""); return; }
   const m = S.music || { enabled: false, volume_db: -16 };
   const lib = S.library || [];
@@ -844,6 +845,11 @@ $("#hooks").onclick = e => { const h = e.target.dataset.hook; if (h) mutate("/ho
 $("#pace").onchange = e => mutate("/pace", { pace: e.target.value });
 $("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); const t = e.target.closest("[data-font]"); if (t) mutate("/look", { font: t.dataset.font }); });
 fontsReady.then(() => { if (S) renderLook(); });
+$("#echo").addEventListener("change", async e => {
+  const on = e.target.checked;
+  e.target.disabled = true; $("#echobusy").hidden = !on;
+  try { await mutate("/echo", { on }); } finally { e.target.disabled = false; $("#echobusy").hidden = true; e.target.checked = !!S.plan?.dry; }
+});
 $("#look").addEventListener("change", e => { const f = e.target.dataset.f; if (f) mutate("/look", { [f]: lookValue(e.target) }); });
 $("#capagain").onclick = () => captionsAgain();
 $("#bexport").onclick = () => mutate("/export");

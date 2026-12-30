@@ -11,7 +11,7 @@ import threading
 from urllib.parse import quote
 
 from editor import captions as cap
-from editor import ff, fonts, loudness, people, render
+from editor import dereverb, ff, fonts, loudness, people, render
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
@@ -84,7 +84,7 @@ def build(job: Job) -> dict:
     em = c.font_size * cap.text_size(look, on) / fonts.height(on.font_file, on.font_index)
 
     return {
-        "version": plan.version, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs, "views": views,
+        "version": plan.version, "dry": plan.dry, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs, "views": views,
         "clips": {x.id: {"url": url + x.media, "role": x.role.value, "pool": x.pool, "w": x.width, "h": x.height,
                          "frame": x.frame if x.role == Role.talk else render._media_mode(x), "duration": x.duration}
                   for x in clips if x.media},
@@ -145,6 +145,14 @@ def media(job: Job, clip_id: str) -> dict:
                     f"fps=1/{THUMB_EVERY}:round=up,scale=-2:{THUMB_H},tile={THUMB_COLS}x{-(-n // THUMB_COLS)}", "-frames:v", "1",
                     tmp.relative_to(job.dir).as_posix()], cwd=job.dir)
             tmp.replace(strip)
+        dry = dereverb.voice(job, clip, job.load("plan.json", EditPlan))
+        if dry:
+            quiet = live / f"{clip_id}.dry.mp4"
+            if not quiet.exists():
+                tmp = live / f".tmp_{clip_id}.dry.mp4"
+                ff.run(["-i", str(video), "-i", str(job.dir / dry), "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(tmp)])
+                tmp.replace(quiet)
+            video = quiet
     base = f"/jobs/{job.id}/live/"
     out = {"video": base + video.name, "strip": base + strip.name, "every": THUMB_EVERY, "cols": THUMB_COLS, "th": THUMB_H,
            "tw": round(THUMB_H * clip.width / clip.height / 2) * 2}

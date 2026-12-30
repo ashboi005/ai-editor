@@ -2,7 +2,7 @@
 // themselves (no render needed). Loaded before job.js; shares S, sel, kept, mutate... with it.
 const TL = (() => {
   const box = $("#tracks"), inner = $("#tlin"), stage = $("#stage"), tip = $("#tltip");
-  let on = false, D = null, pick = null, px = 0, media = {}, gaps = [], drag = null, asked = new Set();
+  let on = false, D = null, pick = null, px = 0, media = {}, gaps = [], drag = null, asked = new Set(), dry = false;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const frame = v => Math.round(v * D.fps) / D.fps;
   const secs = v => v.toFixed(v < 10 ? 1 : 0) + " s";
@@ -280,6 +280,7 @@ const TL = (() => {
     prepare();
   }
   async function prepare() {
+    if (!!D.dry !== dry) { dry = !!D.dry; asked.clear(); media = {}; }     // the same clips with another sound
     const need = [...new Set([...D.runs.map(r => r.clip), ...D.segs.map(s => s.media).filter(Boolean)])]
       .filter(c => !asked.has(c) && D.clips[c]?.role !== "still");
     if (!need.length) return;

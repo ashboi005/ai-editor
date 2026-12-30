@@ -11,6 +11,7 @@ const jobUrl = (path = "") => `/api/jobs/${encodeURIComponent(JOB)}${path}${TL.o
 let kept = [];              // kept words sorted by output time (for the playhead highlight)
 let busy = false;           // a request is in flight
 let polling = false;        // this redraw is only the regular refresh, not something the user did
+let bannerUntil = 0;        // the refresh leaves the message up until then
 let editing = false;        // a caption is being typed in the transcript
 
 // The refresh while a video is processed must not take away a box you type in or a list you have open:
@@ -106,7 +107,7 @@ function render() {
   // Banner
   if (st === "error") showBanner(S.status.message || "Something failed", true);
   else if (st === "archived") showBanner("Media deleted after upload. The edit history is kept, but this job can't be rendered again.");
-  else hideBanner();
+  else if (Date.now() > bannerUntil) hideBanner();
 
   // Video: swap source only when the file actually changed, keeping the playhead.
   if (S.preview && video.dataset.src !== S.preview.url) {
@@ -544,6 +545,11 @@ tbox.addEventListener("dblclick", e => { const el = wordEl(e.target); if (el) ed
 // ---------------------------------------------------------------- edits
 async function mutate(path, body, method) {
   if (busy) return;
+  if (remaking()) {
+    showBanner("The cut and captions are being made again. You can change things in a moment.");
+    bannerUntil = Date.now() + 5000;
+    return;
+  }
   busy = true;
   try {
     // Always POST with a JSON body (undo has no payload; without a body api() would send a GET).
@@ -565,8 +571,8 @@ function restoreSel() {
   if (ids.length) mutate("/words", { restore: ids, label: `Restore ${ids.length} word(s)` });
 }
 
-// "Redo edit" writes all captions anew: one typed before that is done would be lost.
-const remaking = () => S.status.state === "processing" && ["ingest", "transcribe", "clean", "direct", "polish"].includes(S.status.stage);
+// "Redo edit" makes the cut and all captions anew: what is changed before that is done would be lost.
+const remaking = () => S.words && S.status.state === "processing" && ["ingest", "transcribe", "clean", "direct", "polish"].includes(S.status.stage);
 function editCaption() {
   const ids = [...sel].sort((a, b) => a - b);
   if (!ids.length || S.status.state === "archived" || remaking()) return;

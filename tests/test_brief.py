@@ -133,6 +133,59 @@ def test_check_the_cut_then_finish(job, monkeypatch):
     assert job.load("words.json", list[Word])[3].cut and history.entries(job)[-1] == "Images, zooms and music"
 
 
+def test_edits_made_while_the_ai_plans_stay(job, monkeypatch):
+    """Planning and image search take minutes and the page can be used meanwhile."""
+    ws = spoken(40)
+    job.save("words.json", ws)
+    job.save("clips.json", [CLIP])
+    job.save("brief.json", Brief())
+    first = pipeline.plan_from_words(job, [CLIP], ws, fresh=True)
+    rendered = []
+
+    def planner(j, c, w, p, **k):
+        p.segments = [Segment(id="s1", from_word=2, to_word=4, zoom=1.2), Segment(id="s2", from_word=30, to_word=32, zoom=1.2)]
+        p.overlays = [Overlay(id="o1", at_word=10, until_word=12, asset="a1"), Overlay(id="o2", at_word=20, until_word=22, asset="a2")]
+        p.hook_text, p.hook_options, p.music = "AI hook", ["AI hook"], Music(track="ai.mp3")
+        during()
+        return p, "fake"
+    monkeypatch.setattr(pipeline.visual, "make_plan", planner)
+    monkeypatch.setattr(pipeline.visual, "resolve_assets", lambda *a: None)
+    monkeypatch.setattr(pipeline.music, "mark_used", lambda *a: None)
+    monkeypatch.setattr(pipeline, "render_job", lambda j, q="preview": rendered.append(j.load("plan.json", EditPlan)) or j.dir / "x.mp4")
+
+    def during():
+        edits.edit_words(job, cut=[0, 1])
+        edits.set_look(job, style="pop")
+    pipeline._dress(job, [CLIP], False, "preview", 0, {})
+    p = rendered[-1]
+    assert sum(r.end - r.start for r in p.ranges) < sum(r.end - r.start for r in first.ranges)
+    assert not {0, 1} & {i for g in p.captions for i in g} and p.look.style == "pop"
+    assert len(p.segments) == 2 and len(p.overlays) == 2 and p.hook_text == "AI hook" and p.music.track == "ai.mp3"
+    assert p.version > first.version + 2
+    # Undo takes back one change of the user, not what the AI made in the meantime.
+    edits.undo(job)
+    p = job.load("plan.json", EditPlan)
+    assert p.look.style != "pop" and len(p.overlays) == 2 and p.music.track == "ai.mp3"
+    edits.undo(job)
+    p = job.load("plan.json", EditPlan)
+    assert p.ranges == first.ranges and len(p.segments) == 2 and not job.load("words.json", list[Word])[0].cut
+
+
+def test_what_the_user_adds_while_the_ai_plans_wins():
+    old = Overlay(id="o1", at_word=1, until_word=2, query="x")
+    gone = Segment(id="s1", from_word=50, to_word=52, zoom=1.3)
+    start = EditPlan(overlays=[old], segments=[gone], hook_text="Old")
+    ai = EditPlan(hook_text="Old", music=Music(track="ai.mp3"), segments=[Segment(id="s101", from_word=30, to_word=31), gone],
+                  overlays=[old.model_copy(update={"id": "o4", "asset": "found"}), Overlay(id="o5", at_word=10, until_word=12), Overlay(id="o2", at_word=20, until_word=22)])
+    now = EditPlan(version=3, overlays=[old, Overlay(id="o2", at_word=11, until_word=13, asset="mine")], hook_text=None, music=Music(track="my.mp3"))
+    out = visual.keep_meanwhile(ai, start, now)
+    assert [(o.at_word, o.asset) for o in out.overlays] == [(1, "found"), (11, "mine"), (20, None)]
+    assert len({o.id for o in out.overlays}) == 3 and out.overlays[1].id == "o2"
+    assert [s.from_word for s in out.segments] == [30]      # the removed zoom doesn't come back
+    assert out.hook_text is None and out.music.track == "my.mp3" and out.version == 3
+    assert ai.overlays[2].id == "o2" and visual.keep_meanwhile(ai, start, start).overlays == ai.overlays
+
+
 def test_ask_ai_changes_captions_and_pace(job):
     ws = spoken(20, step=1.4)
     job.save("words.json", ws)

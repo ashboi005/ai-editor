@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -82,6 +83,21 @@ def undo(job: Job) -> str | None:
         label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
         shutil.rmtree(last, ignore_errors=True)
         return label
+
+
+def marks(job: Job) -> set[tuple[str, int]]:
+    """The undo steps there are now, to tell later ones apart (a number is used again after an undo)."""
+    return {(d.name, (d / "meta.json").stat().st_mtime_ns) for d in _snapshots(job) if (d / "meta.json").exists()}
+
+
+def change_plans(job: Job, before: set[tuple[str, int]], fn: Callable[[EditPlan], EditPlan]) -> None:
+    """Rewrite the plan in every undo step that was made since `before` (see marks)."""
+    with job.lock:
+        new = {name for name, _ in marks(job) - before}
+        for d in _snapshots(job):
+            f = d / "plan.json"
+            if d.name in new and f.exists():
+                f.write_text(fn(EditPlan.model_validate_json(f.read_text(encoding="utf-8"))).model_dump_json(indent=2), encoding="utf-8")
 
 
 def plan_of(job: Job, version: int | None) -> EditPlan | None:

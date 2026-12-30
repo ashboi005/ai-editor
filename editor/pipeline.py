@@ -276,7 +276,9 @@ def _cut(job: Job, clips: list[Clip], transcript: Transcript, use_llm: bool) -> 
 
 
 def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, stats: dict) -> dict:
-    words, plan = job.load("words.json", list[Word]), job.load("plan.json", EditPlan)
+    with job.lock:
+        words, plan, steps = job.load("words.json", list[Word]), job.load("plan.json", EditPlan), history.marks(job)
+    start = plan.model_copy(deep=True)
     job.set_status("processing", "plan", "Planning layouts, images and music")
     brief = briefs.load(job)
     from editor import camera  # late import: it builds on edits, which imports this module
@@ -298,8 +300,13 @@ def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, 
     if plan.overlays:
         job.set_status("processing", "assets", f"Finding images for {len(plan.overlays)} overlay(s)")
         visual.resolve_assets(job, clips, plan, words)
-    plan.version = max(plan.version, job.load("plan.json", EditPlan).version) + (1 if history.entries(job) else 0)
-    job.save("plan.json", plan)
+    with job.lock:      # planning takes minutes, and the page can be used meanwhile
+        now, planned = job.load("plan.json", EditPlan), plan
+        if now != start:
+            plan = visual.keep_meanwhile(planned, start, now)
+            history.change_plans(job, steps, lambda p: visual.keep_meanwhile(planned, start, p))
+        plan.version = max(plan.version, now.version) + (1 if history.entries(job) else 0)
+        job.save("plan.json", plan)
     if plan.music and plan.music.track:
         music.mark_used(plan.music.track)
 

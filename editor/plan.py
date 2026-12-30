@@ -299,6 +299,43 @@ def _keep_mine(plan: EditPlan, mine: EditPlan) -> None:
         plan.music = mine.music
 
 
+def keep_meanwhile(plan: EditPlan, start: EditPlan, now: EditPlan) -> EditPlan:
+    """The user went on editing while the planner turned `start` into `plan`, which made `now` out of
+    the same `start`. What they changed wins, the planner's work fills in the rest."""
+    plan, out = plan.model_copy(deep=True), now.model_copy(deep=True)     # cuts, captions, pace, style: theirs
+    out.hook_options = plan.hook_options
+    if now.hook_text == start.hook_text:
+        out.hook_text = plan.hook_text
+    if now.music == start.music:
+        out.music = plan.music
+    if (now.segments, now.overlays) == (start.segments, start.overlays):
+        out.segments, out.overlays = plan.segments, plan.overlays
+        return out
+
+    def span(o: Overlay) -> tuple[int, int]:
+        return o.at_word, o.until_word
+    busy = [(s.from_word, s.to_word) for p in (start, now) for s in p.segments] + [span(o) for p in (start, now) for o in p.overlays]
+
+    def free(a: int, b: int) -> bool:
+        return not any(a <= y and x <= b for x, y in busy)
+    shown = {s.media for s in now.segments if s.media}
+    segments = [s for s in plan.segments if free(s.from_word, s.to_word) and s.media not in shown]
+    cards = [o for o in plan.overlays if free(*span(o))]
+    # A card from before that they left alone may have got its picture by now.
+    before, done = {span(o): o for o in start.overlays}, {span(o): o for o in plan.overlays}
+    mine = [done.get(span(o), o) if before.get(span(o)) == o else o for o in out.overlays]
+    for prefix, new, theirs in (("s", segments, out.segments), ("o", cards, mine)):
+        taken = {x.id for x in theirs}
+        n = max((int(x.id[1:]) for x in [*new, *theirs] if x.id[1:].isdigit()), default=0)
+        for x in new:
+            if x.id in taken:
+                n += 1
+                x.id = f"{prefix}{n}"
+    out.segments = sorted(out.segments + segments, key=lambda s: s.from_word)
+    out.overlays = sorted(mine + cards, key=lambda o: o.at_word)
+    return out
+
+
 def wanted_music(plan: EditPlan, brief: Brief) -> None:
     """Music the way the brief asks: a certain song, off, or a fitting one."""
     choose_music(plan)

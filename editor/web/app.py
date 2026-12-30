@@ -90,6 +90,7 @@ class LayoutBody(BaseModel):
     zoom: float = 1.0
     media_start: float = 0.0
     synced: bool | None = None
+    closeup: bool = False           # zoom in on the headline or number of something to read
 
 
 class ZoomBody(BaseModel):
@@ -310,9 +311,14 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         return out
 
     async def fill_box(job: Job, files: list[UploadFile]) -> list[str]:
-        """Images into the video's image box; what they show is written down in the background."""
+        """Images and b-roll into the video's box; videos are converted, and what all of it shows is
+        written down, in the background."""
         notes, added = [], 0
         for f in files:         # one at a time: a phone's photos are large
+            if Path(f.filename or "").suffix.lower() in pool.VIDEO_EXT or (f.content_type or "").startswith("video/"):
+                wrong = await run_in_threadpool(pool.add_video, job, f.filename, f.file)
+                added, notes = added + (not wrong), notes + ([wrong] if wrong else [])
+                continue
             new, said = await run_in_threadpool(pool.add, job, [(f.filename or "image", await f.read(pool.MAX_MB * 1024 * 1024 + 1))])
             added, notes = added + len(new), notes + [n for n in said if n not in notes]
         if added:
@@ -323,6 +329,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         """At start: a job interrupted by a restart would otherwise look busy forever. Clips of a
         long recording have everything they need, so they just start again."""
         status = job.status()
+        if pool.waiting(job):
+            threading.Thread(target=pool.describe, args=(job,), name="image-box", daemon=True).start()
         if status.get("state") in ("queued", "processing", "rendering"):
             if status.get("parent") and not status.get("preview_file"):
                 if job.has("transcript.json") and job.has("clips.json"):
@@ -699,6 +707,13 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def post_place_segment(job_id: str, seg_id: str, body: PlaceBody):
         return edit(full_edit(job_id), edits.place_segment, seg_id, body.from_word, body.to_word)
 
+    @app.post("/api/jobs/{job_id}/overlays/{ov_id}/large")
+    def post_large(job_id: str, ov_id: str):
+        job = full_edit(job_id)
+        out = edit(job, pool.enlarge, ov_id)
+        threading.Thread(target=pool.describe, args=(job,), name="image-box", daemon=True).start()
+        return out
+
     @app.post("/api/jobs/{job_id}/overlays/{ov_id}/place")
     def post_place_overlay(job_id: str, ov_id: str, body: PlaceBody):
         return edit(full_edit(job_id), edits.place_overlay, ov_id, body.from_word, body.to_word)
@@ -706,7 +721,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.post("/api/jobs/{job_id}/segments")
     def post_segment(job_id: str, body: LayoutBody):
         return edit(full_edit(job_id), edits.set_layout, body.from_word, body.to_word, body.layout,
-                    media=body.media, zoom=body.zoom, media_start=body.media_start, synced=body.synced)
+                    media=body.media, zoom=body.zoom, media_start=body.media_start, synced=body.synced, closeup=body.closeup)
 
     @app.post("/api/jobs/{job_id}/zoom")
     def post_zoom(job_id: str, body: ZoomBody):

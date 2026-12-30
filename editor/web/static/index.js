@@ -85,13 +85,13 @@ const drop = $("#drop");
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 
-// Images the AI may use where they fit. Screenshots in the list above are shown in any case.
+// Images and b-roll the AI may use where they fit. What's in the list above is shown in any case.
 let pics = [];      // [{file, url}]
 function renderPics() {
-  $("#pics").innerHTML = pics.map((p, i) => `<figure title="${esc(p.file.name)}"><img src="${p.url}" alt="${esc(p.file.name)}"><button type="button" class="x" data-pic="${i}" aria-label="Remove ${esc(p.file.name)}">✕</button></figure>`).join("");
+  $("#pics").innerHTML = pics.map((p, i) => `<figure title="${esc(p.file.name)}">${p.file.type.startsWith("video/") ? `<video src="${p.url}#t=0.5" muted preload="metadata"></video><i>▶</i>` : `<img src="${p.url}" alt="${esc(p.file.name)}">`}<button type="button" class="x" data-pic="${i}" aria-label="Remove ${esc(p.file.name)}">✕</button></figure>`).join("");
 }
 function addPics(list) {
-  for (const f of list) if (f.type.startsWith("image/")) pics.push({ file: f, url: URL.createObjectURL(f) });
+  for (const f of list) if (/^(image|video)\//.test(f.type)) pics.push({ file: f, url: URL.createObjectURL(f) });
   renderPics();
 }
 $("#picspick").addEventListener("change", e => { addPics(e.target.files); e.target.value = ""; });
@@ -102,7 +102,7 @@ $("#picsbox").addEventListener("drop", e => addPics(e.dataTransfer.files));
 
 $("#go").addEventListener("click", () => {
   // The server keeps a temporary copy while saving, so a big recording briefly needs twice its size.
-  const need = picked.reduce((n, p) => n + p.file.size, 0) * 2.1 / 1e9;
+  const need = [...picked, ...(mode === "one" ? pics : [])].reduce((n, p) => n + p.file.size, 0) * 2.1 / 1e9;
   if (need > freeGb && !confirm(`This needs about ${need.toFixed(0)} GB for a moment and only ${freeGb} GB is free. Try anyway?`)) return;
   const fd = new FormData();
   picked.forEach(p => fd.append("files", p.file, p.file.name));

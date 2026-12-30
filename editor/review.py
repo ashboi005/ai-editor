@@ -82,6 +82,7 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 smooth" (smooth | impact | slow_in | slow_out).  remove_zoom: ids = [first, last].
 - add_image (searches the web for a new image; use it when a product, game, person, app or company is named with nothing on screen, at most 3 per review, never on words that already have a card): ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
 - move_image: target = card id, ids = [first, last word id] to show it on instead. When you cut a take that carries an image card, move the card to the same words in the take you keep; never remove a good image just because its line was cut.
+- enlarge_image: target = card id, text = cutaway | split (landscape pictures only). For a card with something to read on it (article, headline, web page, chart, table, app screenshot): that is unreadable as a small card.
 - swap_image / remove_image: target = card id; swap_image may name one of the creator's own images (i1, i2...) in text.  search_image: target = card id, text = better search query.
 - music: text = mood | "next" | "off" | "on".  music_volume: text = dB like "-24".
 
@@ -92,7 +93,7 @@ Return:
 Only report real problems; an empty list is fine. Use only ids that exist."""
 
 # Op kinds applied without asking. Everything else becomes a one-click suggestion.
-DEFAULT_AUTO = ["caption", "restore", "swap_image", "search_image", "remove_image",
+DEFAULT_AUTO = ["caption", "restore", "swap_image", "enlarge_image", "search_image", "remove_image",
                 "move_image", "add_image", "remove_layout", "layout", "hook", "pause"]
 
 

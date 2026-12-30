@@ -83,7 +83,10 @@ def undo(job: Job) -> str | None:
                 job.file(name).unlink(missing_ok=True)
         if box:         # putting images into the box isn't an undo step: those added since stay
             clips, now = job.load("clips.json", list[Clip]), {c.id: c for c in box}
-            job.save("clips.json", [now.pop(c.id, c) for c in clips] + list(now.values()))
+            for c in clips:
+                if c.id in now:
+                    c.about, c.key = now[c.id].about, now.pop(c.id).key
+            job.save("clips.json", clips + list(now.values()))
         label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
         shutil.rmtree(last, ignore_errors=True)
         return label

@@ -137,3 +137,11 @@ def video_encoder_args(quality: str) -> list[str]:
     preset = {"final": "medium", "preview": "veryfast", "proxy": "veryfast"}[quality]
     crf = {"final": 19, "preview": 28, "proxy": 18}[quality]
     return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p"]
+
+
+def run_bytes(args: list[str]) -> bytes:
+    """Run ffmpeg with args that write to "-"; return what it wrote."""
+    proc = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", *args], capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        raise FFmpegError(f"ffmpeg failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace')[-500:]}")
+    return proc.stdout

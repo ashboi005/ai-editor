@@ -50,7 +50,7 @@ Without Tailscale the editor is only reachable on the PC itself. With it, it bin
 **Home page:** choose what to make, then add files.
 
 - **One video:** upload any number of files in order (talking clips, screen recordings, screenshots). They become one Short. Screenshots in this list are always shown.
-  - **Images for the AI to choose from:** drop everything you picked in one go. The AI looks at each image and uses the ones that fit what you say, before it searches the web.
+  - **Images and b-roll for the AI to choose from:** drop everything you picked in one go. The AI looks at each one and uses the ones that fit what you say, before it searches the web.
 - **Clips from a long recording:** upload a Discord call, stream or podcast (hours are fine). See [Clips mode](#clips-mode).
 - **Just add captions:** upload a finished video and get the same video back with captions. See [Captions only](#captions-only).
 - **How should it be edited?** The brief the AI follows:
@@ -99,7 +99,9 @@ In translated lines the words share the line's time, so the highlighted word is 
   - show a screenshot or recording full-screen, split, or with a face bubble
   - zoom: impact (fast punch-in), slow push in / pull out, or instant; Remove zoom takes it away
   - add a logo, a web photo, one of your screenshots, or an image from your computer
-- **Your images (image box):** upload many at once, before, during or after processing. Images added before the image step are used in it. Later, click **Let AI place them**, ask the AI box ("change the Netflix photo to mine"), or select words and click an image. The ones in the video are marked. The AI goes by what it sees in them and by their file names.
+- **Your images & b-roll (the box):** upload many images and videos at once, before, during or after processing. Images added before the image step are used in it. Later, click **Let AI place them**, ask the AI box ("change the Netflix photo to mine"), or select words and click an image. The ones in the video are marked. The AI goes by what it sees in them and by their file names.
+- **B-roll from … up to …:** tell the AI box which video goes where: "play the gameplay clip from 'Streamer xQc' until 'weekly limit'", "boss fight wala part 0:12 se 0:20 tak". It covers exactly those words, starts at the moment you ask for, and plays without its own sound. A video shorter than the words starts over. By hand: select words and click the video; under **Layouts** you can change where in it it begins.
+- **Articles, charts and web pages** are shown full screen, never as small cards, and zoomed in as far as the text still fits. **⤢ Larger** does that with any card; or tell the AI box "make the articles larger".
 - **Images from the web:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
 - **Image cards:** a vision model looks at the found images and puts the best first. You can switch between the found options, search again, upload, top/middle, remove.
 - **Layouts:** change the type and media in place.

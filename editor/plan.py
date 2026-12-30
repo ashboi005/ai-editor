@@ -17,6 +17,7 @@ from editor.brief import IMAGE_RATE, Brief, wishes
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
+from editor import zoom as zooming
 from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
 from editor.timeline import place_words, total
 
@@ -30,9 +31,9 @@ SCHEMA = {
             "properties": {
                 "from_word": {"type": "integer"}, "to_word": {"type": "integer"},
                 "layout": {"type": "string", "enum": list(LAYOUTS)},
-                "media": {"type": "string"}, "zoom": {"type": "number"}, "zoom_style": {"type": "string", "enum": ["smooth", "impact", "slow_in"]},
+                "media": {"type": "string"}, "start": {"type": "number"}, "zoom": {"type": "number"}, "zoom_style": {"type": "string", "enum": ["smooth", "impact", "slow_in"]},
             },
-            "required": ["from_word", "to_word", "layout", "media", "zoom", "zoom_style"],
+            "required": ["from_word", "to_word", "layout", "media", "start", "zoom", "zoom_style"],
             "additionalProperties": False}},
         "overlays": {"type": "array", "items": {
             "type": "object",
@@ -65,6 +66,7 @@ Return:
   * bubble: media full screen with the speaker in a small circle. Good for demos/gameplay.
   * face: speaker only, used ONLY to add a zoom (zoom 1.1-1.25) on an emphatic line.
   media = a clip id from the media list ("" for face). zoom = 1.0 unless it's a zoom.
+  start = the second of a video at which it begins to play (0 = its beginning; 0 for pictures).
   zoom_style: smooth = glides in within half a second, holds, glides out (use this for nearly all) | impact = fast punch-in, only for a punchline or shock of 1-6 words | slow_in = slow push over one whole tense or emotional sentence. A zoom covers a full phrase of at least 1.2 s.
   Every item under "User media" should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Zooms: as often as the creator's wishes say.
 - overlays: small image cards that pop up while a thing is mentioned (1.5-4 s):
@@ -79,7 +81,9 @@ Return:
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
 - hooks: 3 different options for the on-screen title of the first seconds, best first: one that states the payoff, one question, one bold claim. Each 3-7 punchy words, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
 
-"The creator's own images" (ids i1, i2 ...) were picked by hand for this video, so they come before anything from the web: wherever one shows what is being said, use it instead of a logo or photo search. Use every one that fits a moment, at the exact words it belongs to (compare what it shows with what is said: names, numbers, claims), each only once, and leave out those that fit nowhere. Something to read (headline, web page, chart, table, app screenshot, post) goes into a segment, cutaway or split, 2-4 s long, so that it's large enough; a product photo, logo or picture can also be an image card.
+"The creator's own images" (ids i1, i2 ...) were picked by hand for this video, so they come before anything from the web: wherever one shows what is being said, use it instead of a logo or photo search. Use every one that fits a moment, at the exact words it belongs to (compare what it shows with what is said: names, numbers, claims), each only once, and leave out those that fit nowhere. Something to read (headline, web page, chart, table, app screenshot, post) is unreadable as a small card, so it always goes into a segment, 2.5-5 s long: cutaway, or split if it's landscape and the face matters there. Software zooms in on its headline or number by itself (zoom = 1.0). Only a product photo, logo or picture without text to read can be an image card.
+
+"The creator's own b-roll" (ids v1, v2 ...) are videos picked the same way; they play without sound under the creator's voice. "shows" says what happens when. Use each where it fits what is said (cutaway normally, split or bubble when the face matters), 2-8 s long and not longer than what is left of the video after start. start = the second where the fitting moment begins. The same video may be used again with another moment of it.
 
 The creator's wishes come first: where they conflict with the guidelines above, follow the wishes.
 Use only ids that appear in the transcript."""
@@ -95,7 +99,10 @@ def _context(clips: list[Clip], words: list[Word], plan: EditPlan, brief: Brief)
         + (f" {c.duration:.0f}s" if c.role == Role.broll else "")
         + f" file={Path(c.src).name}" + (f" note={c.note}" if c.note else "")
         for c in media if not c.pool) or "(none)"
-    if own := [c for c in media if c.pool]:
+    if rolls := [c for c in media if c.pool and c.role == Role.broll]:
+        mlines += "\n\nThe creator's own b-roll:\n" + "\n".join(
+            f"{c.id}: {'landscape' if c.landscape else 'portrait'} {c.duration:.1f}s file={c.src}" + (f" shows: {c.about}" if c.about else "") for c in rolls)
+    if own := [c for c in media if c.pool and c.role == Role.still]:
         mlines += "\n\nThe creator's own images:\n" + "\n".join(
             f"{c.id}: {'landscape' if c.landscape else 'portrait'} file={c.src}" + (f" shows: {c.about}" if c.about else "") for c in own)
     moods = ", ".join(music_mod.moods()) or "(no music library)"
@@ -117,7 +124,11 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
 
     segs: list[Segment] = []
     taken: list[tuple[int, int]] = []
-    for i, s in enumerate(data.get("segments", [])):
+    v = settings().video
+    # A page or a chart as a small card can't be read: full screen instead.
+    large = [o for o in data.get("overlays", []) if o.get("kind") == "image" and (c := by_id.get(o.get("media") or "")) and c.reads]
+    for i, s in enumerate(data.get("segments", []) + [{"from_word": o.get("at_word"), "to_word": o.get("until_word"), "layout": "cutaway",
+                                                       "media": o["media"], "zoom": 1.0} for o in large]):
         a, b, lay = s.get("from_word"), s.get("to_word"), s.get("layout")
         if not ok_range(a, b) or lay not in LAYOUTS or any(not (b < x or a > y) for x, y in taken):
             continue
@@ -126,6 +137,7 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
             c = by_id.get(media or "")
             if c is None or c.role == Role.talk:
                 continue
+            lay = zooming.legible(c, lay, v.width, v.height)
         zoom = float(s.get("zoom") or 1.0)
         zoom = 1.0 if (lay != "face" and zoom < 1.05) or brief.zooms == "none" else max(1.0, min(1.4, zoom))
         if lay == "face" and zoom == 1.0:
@@ -133,15 +145,19 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
         synced = bool(lay != "face" and by_id[media].sync_to)
         segs.append(Segment(id=f"s{i + 1}", from_word=a, to_word=b, layout=lay,
                             media=media if lay != "face" else None, zoom=zoom, synced=synced,
+                            media_start=by_id[media].start_for(s.get("start"), placed[b].end - placed[a].start)
+                            if lay != "face" and by_id[media].pool and a in placed and b in placed else 0.0,
                             zoom_style=s.get("zoom_style") if s.get("zoom_style") in ZOOM_STYLES else "smooth"))
         taken.append((a, b))
+        if lay != "face" and zoom == 1.0 and brief.zooms != "none" and (near := zooming.closeup(by_id[media], lay, v.width, v.height)):
+            segs[-1].zoom, segs[-1].zoom_at = near
 
     max_n = max(1, int(length * IMAGE_RATE[brief.images])) if brief.images != "none" else 0
     ovs: list[Overlay] = []
     last_end = -1.0
     for i, o in enumerate(sorted(data.get("overlays", []), key=lambda o: o.get("at_word", 0))):
         a, b, kind = o.get("at_word"), o.get("until_word"), o.get("kind")
-        if not ok_range(a, b) or kind not in ("logo", "photo", "image") or len(ovs) >= max_n:
+        if not ok_range(a, b) or kind not in ("logo", "photo", "image") or len(ovs) >= max_n or o in large:
             continue
         start = placed[a].start if a in placed else 0
         if start < 1.0 or start < last_end + 1.0:

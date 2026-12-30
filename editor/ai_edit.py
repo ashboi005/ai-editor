@@ -27,7 +27,7 @@ from editor.zoom import MAX_ZOOM, parse_focus
 log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
-       "add_image", "swap_image", "search_image", "remove_image", "move_image", "music", "music_volume",
+       "add_image", "swap_image", "enlarge_image", "search_image", "remove_image", "move_image", "music", "music_volume",
        "caption_style", "pace", "show", "who", "name", "pause", "camera", "listen", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
@@ -66,12 +66,12 @@ Words:
 - pace: how much of the pauses between words stays in the whole video. text = relaxed | normal | snappy.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
-- frame: how a talk clip is framed. target = clip id, text = "fill" (crop) | "fitblur" (whole frame over blur) | "speaker" (cropped to whoever is talking; only when People are listed).
+- frame: how a talk clip is framed. target = clip id, text = "fill" (crop) | "fitblur" (whole frame over blur) | "speaker" (cropped to whoever is talking; only when People are listed). Also for b-roll and screenshots shown full screen ("make the gameplay fill the screen" = fill).
 - show: crop the picture to one person while words are spoken, whoever says them ("show Riya's reaction here"). ids = [first, last word id], target = person id | "all" (the whole picture, everyone) | "" (back to normal).
 - camera: camera cuts for the whole call, chosen automatically: the picture stays on whoever talks and now and then cuts to someone reacting or to everyone ("show more reactions", "don't stay on one person the whole time", "only the speaker"). text = none | some | lots. For one certain moment use show instead.
 - who: correct who says words ("this line is Riya, not Kabir"). ids = every word id, target = person id.
 - name: name a person ("person 2 is Rahul"). target = person id, text = the name.
-- layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words).
+- layout: show user media while words are spoken. ids = [first word id, last word id], text = cutaway | split | bubble | face, target = media clip id (a screenshot or screen recording; "" for face). cutaway = media full screen; split = media top, speaker bottom; bubble = media full screen + speaker in a circle; face = back to just the speaker (removes layouts on those words). A video can begin at a later moment: text = "<layout> <second of the video>", e.g. "cutaway 12.5".
 - zoom: zoom the picture while words are spoken. ids = [first, last word id]. text = "<factor> <style>", target = where to zoom.
   factor: 1.1 subtle, 1.2 normal, 1.35 strong, up to 2.5 to crop in on a detail. style: smooth = glides in within half a second, holds, glides out (the default: use it unless something else is asked for) | impact = fast punch-in with energy ("impact zoom", "punch in", "zoom hard on this word") | slow_in = slow push in over the words | slow_out = starts close, slowly pulls out | cut = jumps in instantly and holds (only when asked for an instant/hard zoom, and for "crop to ...").
   target: "" = the speaker's face | "find: <thing>" = anything visible in the picture, described in English so that it can't be mixed up ("find: the red car on the left"); software then looks for it and picks a fitting factor (use this whenever a thing is asked for; never say you can't see it) | a person id (p1, p2...) = that person's tile | "center" | "top left", "bottom right" etc. | "x,y" = the point to bring to the middle, as fractions of the picture itself from its top left, e.g. "0.75,0.3" (look at the preview frames to find it; blurred bars around a landscape video don't count as picture). Works on the speaker and on screenshots/recordings shown on those words; the layout stays.
@@ -82,13 +82,19 @@ Image cards (small pictures that pop up):
 - add_image: ids = [first, last word id while it shows], target = "logo" (brand logo, text = brand name only; several logos in one card: comma-separated, "OpenAI, Claude, Gemini") or "photo" (text = specific image search like "PS6 console render") or a screenshot clip id (text = "").
 - swap_image: show another picture on an existing card. target = overlay id (o1, o2...), text = the clip id of one of the creator's own images (i1, i2...) or screenshots, or "" for the next already-found option.
 - search_image: find different images. target = overlay id, text = new search query (for a logo card, comma-separated names show several logos).
+- enlarge_image: show the picture of an existing card large instead of small ("I can't read it", "make it bigger", "full screen"). target = overlay id, text = cutaway (full screen, the default) | split (the half above the speaker; for landscape pictures only).
 - remove_image: target = overlay id.
 - move_image: show an existing card on other words. target = overlay id, ids = [first, last word id].
-The creator's image box: clips with ids i1, i2... are images they picked by hand; "shows" says what is in each. "My images", "the photos I uploaded" or a file name mean these. Whenever pictures are to be added, changed or found, take a fitting one from the box before searching the web: swap_image with its id on the card that is there, add_image with its id as target, or, for something to read (headline, web page, chart, table, app screenshot, post), layout cutaway or split with its id on 2-4 s of words (remove_image a card on the same words). Each at the words it belongs to, each once; say in reply which ones fit nowhere.
+The creator's image box: clips with ids i1, i2... are images they picked by hand; "shows" says what is in each. "My images", "the photos I uploaded" or a file name mean these. Whenever pictures are to be added, changed or found, take a fitting one from the box before searching the web: swap_image with its id on the card that is there, add_image with its id as target, or, for something to read (headline, web page, chart, table, app screenshot, post), layout with its id on 2.5-5 s of words (remove_image a card on the same words). Things to read are never small cards, because nobody can read them there: cutaway, or split only for landscape ones when the face matters. If one that's already there is too small, use layout cutaway on the same words (or enlarge_image for a card). The layout op zooms in on the headline or number by itself, as far as it fits the screen, also when it is given again for a picture that's already there; so don't add zooms for that and don't promise a zoom. Only when a certain other spot is asked for, add a zoom on the same words, e.g. text "auto smooth", target "find: the $554.99 price". Each at the words it belongs to, each once; say in reply which ones fit nowhere.
+The creator's b-roll: clips with ids v1, v2... are videos they added to put over their voice; they play without sound. "shows" says what happens in them and when. "The gameplay clip", "my b-roll", "the video I uploaded" or a file name mean these. Put them on screen with layout (cutaway unless split, bubble, "with me in the corner" or similar is asked for).
+- From where to where: when the request says from which part up to which part ("from 'Streamer xQc' until 'reset hone ka wait'", "yahan se leke recharge tak", "from 0:12 to 0:20", "till the end", "on the whole Jio part"), ids = [the first word of the first part, the LAST word of the last part], both included. Cover all of it with one op, however long; never shorten it or stop at a sentence end before. Seconds are output seconds of the transcript. If the words occur several times, take the kept ones that fit the request. Wording is often approximate or misspelled: find the line that is meant.
+- Only a beginning is given: cover that sentence or thought. No place is given: pick the words it fits best.
+- Which moment of the video: if one is asked for ("the part where he wins", "from 10 seconds in"), or if one clearly fits the words better, begin there. Otherwise begin at 0. A video shorter than the words starts over by itself; that is fine when the creator asked for that range.
+- Several videos over one part: one op each, right after one another without a gap. To make one that's already there longer, shorter or move it, use layout again with the new range and the same second it began at, and layout face on words it should leave.
 Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
-- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations other than zooms, colour grading, new footage, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
+- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations other than zooms, colour grading, footage that isn't among the clips, the sound of b-roll, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
 Takes: creators record the same line several times. "Lines as recorded" lists everything that was said in recording order, including lines that are CUT, so takes of one line sit near each other with similar wording. For "keep the second take instead of the third":
 1. Find all takes of that line (count only real attempts, in recorded order; broken-off ones and "sorry"/"cancel"/"retake" remarks are not good takes, but the creator may count them, so go by their description).
@@ -150,7 +156,7 @@ def _context(job: Job) -> str:
         + pool.line(c) for c in clips)
     seg_lines = "\n".join(
         f"{s.id}: words {s.from_word}-{s.to_word} {s.layout}"
-        + (f" media={s.media}" if s.media else "")
+        + (f" media={s.media}" if s.media else "") + (f" beginning at second {s.media_start:.1f} of it" if s.media_start else "")
         + (f" show={s.show}{' (automatic camera cut)' if s.auto else ''}" if s.show else "")
         + (f" zoom={s.zoom:g} {s.zoom_style} at={s.zoom_at or 'face'}" if s.zoom > 1 else "")
         for s in plan.segments) or "(none)"
@@ -205,8 +211,9 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "target": target, "text": text})
         elif kind == "hook":
             good.append({"op": kind, "text": text})
-        elif kind == "layout" and ids and text in LAYOUTS and (text == "face" or target in media_ids):
-            good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
+        elif (kind == "layout" and ids and (m := re.fullmatch(r"(\w+)(?:\s+(\d+(?:\.\d+)?)\s*s?)?", text)) and m[1] in LAYOUTS
+              and (m[1] == "face" or target in media_ids)):
+            good.append({"op": kind, "ids": [min(ids), max(ids)], "text": m[1], "target": target, "start": float(m[2] or 0)})
         elif kind == "listen" and ids:
             good.append({"op": kind, "ids": [min(ids), max(ids)]})
         elif kind == "pause" and len(set(ids)) > 1:
@@ -245,6 +252,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "target": target, "ids": [min(ids), max(ids)]})
         elif kind == "swap_image" and target in ov_ids and text in still_ids:
             good.append({"op": kind, "target": target, "text": text})
+        elif kind == "enlarge_image" and target in ov_ids:
+            good.append({"op": kind, "target": target, "text": "split" if text == "split" else "cutaway"})
         elif kind in ("swap_image", "remove_image") and target in ov_ids:
             good.append({"op": kind, "target": target})
         elif kind == "search_image" and target in ov_ids and text:
@@ -295,13 +304,20 @@ def _apply_one(job: Job, op: dict) -> list[str] | None:
     elif kind == "pace":
         edits.set_pace(job, text)
     elif kind == "layout":
-        edits.set_layout(job, *op["ids"], text, media=target or None)
+        edits.set_layout(job, *op["ids"], text, media=target or None, media_start=op.get("start", 0.0), closeup=True)
+        clips, words = _load(job)
+        c = next((c for c in clips if c.id == target and c.pool and c.role == Role.broll), None)
+        if c and text != "face" and (span := edits.span_of(job.load("plan.json", EditPlan), words, *op["ids"])) > c.duration + 0.3:
+            return [f"{c.src} is {c.duration:.0f} s long and that part is {span:.0f} s, so the video repeats."]
     elif kind == "zoom":
         factor, style = text.split()
         if factor == "auto":
             if op.get("missing"):
                 raise EditError(op["missing"])
-            cast.zoom_to(job, *op["ids"], box=op.get("box"), person="" if op.get("box") else target, style=style)
+            try:
+                cast.zoom_to(job, *op["ids"], box=op.get("box"), person="" if op.get("box") else target, style=style)
+            except cast.Fits:
+                pass        # large enough is what was wanted
             return
         edits.set_zoom(job, *op["ids"], float(factor), style, target)
     elif kind == "remove_zoom":
@@ -327,6 +343,8 @@ def _apply_one(job: Job, op: dict) -> list[str] | None:
             edits.add_overlay(job, *op["ids"], target, query=text)
         else:
             edits.add_overlay(job, *op["ids"], "image", media=target)
+    elif kind == "enlarge_image":
+        pool.enlarge(job, target, text)
     elif kind == "swap_image" and text:
         edits.use_media(job, target, text)
     elif kind == "swap_image":
@@ -384,7 +402,9 @@ def look_up(job: Job, ops: list[dict]) -> None:
 
     def one(op: dict) -> None:
         try:
-            op["box"] = list(cast.look_for(job, op["target"].split(":", 1)[1], *op["ids"]))
+            # What this request puts on those words is what will be on screen there.
+            new = next((o for o in reversed(ops) if o["op"] == "layout" and o["text"] != "face" and o["ids"][0] <= op["ids"][0] <= o["ids"][1]), {})
+            op["box"] = list(cast.look_for(job, op["target"].split(":", 1)[1], *op["ids"], new.get("target", ""), new.get("start", 0.0)))
         except EditError as e:
             op["missing"] = str(e)
     with ThreadPoolExecutor(3) as pool:

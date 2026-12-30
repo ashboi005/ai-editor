@@ -28,6 +28,7 @@ class Clip(BaseModel):
     note: str = ""
     pool: bool = False        # from the image box (pool.py): the AI may use it, but doesn't have to
     about: str = ""           # what the image shows, in the words of a vision model
+    key: list[float] | None = None      # x, y, width, height (fractions) of what matters most in it: a headline, a number
     # "fill" crops to 9:16; "fitblur" letterboxes over a blurred copy (good for landscape screens);
     # "speaker" crops to whoever is talking (people.py), and is "fitblur" where nobody is known
     frame: str = "fill"
@@ -38,6 +39,20 @@ class Clip(BaseModel):
     @property
     def landscape(self) -> bool:
         return self.width > self.height
+
+    @property
+    def reads(self) -> bool:
+        """Something to read, which is useless when it's shown small."""
+        return self.role == Role.still and self.about.lower().startswith(("article", "web page", "chart", "table", "app screenshot", "social post"))
+
+    def at(self, t: float) -> float:
+        """Where in the file second t of showing it is: b-roll from the box starts over when it ends."""
+        return t % self.duration if self.pool and self.duration > 0 else t
+
+    def start_for(self, start: float, span: float) -> float:
+        """The start closest to the wanted one with enough left to cover span seconds."""
+        start = max(0.0, float(start or 0))
+        return min(start, max(0.0, self.duration - span)) if self.pool and self.role == Role.broll else start
 
 
 class Word(BaseModel):

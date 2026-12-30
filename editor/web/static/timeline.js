@@ -180,7 +180,7 @@ const TL = (() => {
         cams.media.classList.toggle("fit", mfit);
         if (still) { if (I.dataset.src !== mc.url) { I.dataset.src = mc.url; I.src = mc.url; } M.pause(); }
         else {
-          const want = clamp(seg.sync != null ? srcOf(t).s + seg.sync : seg.media_start + t - seg.t, 0, mc.duration - 0.05);
+          const want = clamp(seg.sync != null ? srcOf(t).s + seg.sync : mc.pool ? (seg.media_start + t - seg.t) % mc.duration : seg.media_start + t - seg.t, 0, mc.duration - 0.05);
           if (!playing || M.paused || Math.abs(M.currentTime - want) > 0.2) cue(M, seg.media, want);
           if (playing && M.paused) M.play().catch(() => {}); else if (!playing) M.pause();
         }

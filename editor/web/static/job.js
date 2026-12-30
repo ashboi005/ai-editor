@@ -305,6 +305,7 @@ function segRow(s) {
           `<option value="${l}" ${l === s.layout ? "selected" : ""}>${LAYOUT_NAMES[l]}</option>`).join("")}</select>
         <select data-segmedia="${esc(s.id)}" title="What to show">${(S.clips || []).filter(c => c.role !== "talk").map(c =>
           `<option value="${esc(c.id)}" ${c.id === s.media ? "selected" : ""}>${esc(c.id)} · ${esc(c.name)}</option>`).join("")}</select>
+        ${s.media?.startsWith("v") && !s.synced ? `<label class="muted small" title="Where in the clip it begins. It moves back by itself if too little of the clip would be left.">from <input class="at" type="number" min="0" step="0.5" data-segfrom="${esc(s.id)}" value="${+s.media_start.toFixed(1)}"> s</label>` : ""}
         ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}${s.zoom > 1 ? zoomSelect(s) : ""}`}
       <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
     </div>`;
@@ -326,6 +327,7 @@ function ovCard(o) {
           <option value="top" ${o.position === "top" ? "selected" : ""}>Top</option>
           <option value="center" ${o.position === "center" ? "selected" : ""}>Middle</option>
         </select>
+        ${o.asset ? '<button data-ovlarge title="Show this picture full screen instead of as a small card">⤢ Larger</button>' : ""}
         <button class="x" data-delov title="Remove">✕</button>
       </div>
       <div class="thumbs">${o.candidates.map(a => `
@@ -343,26 +345,27 @@ function ovCard(o) {
 
 // The image box: everything the user picked for this video, uploaded in one go.
 function renderPool() {
-  const box = $("#pool"), p = S.pool, st = S.status.state, gone = st === "archived";
+  const box = $("#pool"), p = S.pool && { converting: [], failed: [], ...S.pool }, st = S.status.state, gone = st === "archived";
   $("#pooldrop").hidden = gone;
-  if (!p?.images.length || gone) { fill(box, gone ? '<div class="muted">The files of this video were deleted.</div>' : ""); return; }
+  if (!p?.images.length && !p?.converting.length && !p?.failed.length || gone) { fill(box, gone ? '<div class="muted">The files of this video were deleted.</div>' : ""); return; }
   const choosing = BUSY.has(st) && ["plan", "assets", "render", "review"].includes(S.status.stage) && st === "processing";
   const left = p.images.filter(i => !i.used).length, ready = !!S.plan && !BUSY.has(st);
   fill(box, `
     <div class="pool">${p.images.map(i => `
       <figure class="${i.used ? "used" : ""}" data-pool="${esc(i.id)}" title="${esc(i.name + (i.about ? "\n" + i.about : ""))}">
-        <img src="${esc(i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">
+        <img src="${esc(i.thumb || i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">${i.video ? `<i>▶ ${fmtTime(i.duration)}</i>` : ""}
         ${i.used ? "<b>in video</b>" : ""}<button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">✕</button>
       </figure>`).join("")}</div>
-    <div class="muted small">${p.looking ? "The AI is looking at what they show…" : ready ? "Select words and click an image to put it there, or let the AI do it:" :
+    ${p.failed.map(f => `<div class="warn small">${esc(f)}</div>`).join("")}
+    <div class="muted small">${p.converting.length ? `Preparing ${esc(p.converting.join(", "))}…` : p.looking ? "The AI is looking at what they show…" : !p.images.length ? "" : ready ? "Select words and click one to put it there, tell the AI box (“play the gameplay clip from … up to …”), or let the AI do it:" :
       choosing ? "The AI has started placing images. Ones you add now can go in when it's done." : "The AI chooses from these when it gets to the images."}</div>
-    ${ready ? `<button data-poolgo ${left ? "" : "disabled"}>${left ? "Let AI place them" : "All are in the video"}</button>` : ""}`);
+    ${ready && p.images.length ? `<button data-poolgo ${left ? "" : "disabled"}>${left ? "Let AI place them" : "All are in the video"}</button>` : ""}`);
 }
 async function addToPool(list) {
-  const files = [...list].filter(f => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(f.name));
+  const files = [...list].filter(f => /^(image|video)\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|heic|mp4|mov|m4v|mkv|webm|avi)$/i.test(f.name));
   if (!files.length) return;
   const label = $("#pooldrop"), was = [...label.childNodes];
-  label.classList.add("busy"); label.replaceChildren(`Uploading ${files.length} image${files.length === 1 ? "" : "s"}…`);
+  label.classList.add("busy"); label.replaceChildren(`Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`);
   const fd = new FormData(); files.forEach(f => fd.append("files", f, f.name));
   try {       // not through mutate: this may take a while, and works while the video is processed
     const r = await fetch(jobUrl("/pool"), { method: "POST", body: fd });
@@ -383,12 +386,13 @@ $("#pool").addEventListener("click", e => {
   if (go) {
     if (busy) return;
     go.disabled = true; go.textContent = "Placing them… (about a minute)";
-    sendPrompt("Put my own images from the image box into the video where they fit best. Where a web image shows the same thing, use mine instead. Leave out the ones that fit nowhere.", true).then(renderPool);
+    sendPrompt("Put my own images and b-roll videos from the box into the video where they fit best. Where a web image shows the same thing, use mine instead. Leave out the ones that fit nowhere.", true).then(renderPool);
   } else if (e.target.closest("[data-poolrm]")) mutate(`/pool/${encodeURIComponent(id)}`, null, "DELETE");
   else if (id && S.plan) {
-    const span = selSpan();
-    if (span) mutate("/overlays", { at_word: span[0], until_word: span[1], kind: "image", media: id });
-    else { showBanner("Select the words it belongs to first, then click the image."); bannerUntil = Date.now() + 5000; }
+    const span = selSpan(), it = S.pool.images.find(i => i.id === id);
+    if (span && (it.video || it.reads)) mutate("/segments", { from_word: span[0], to_word: span[1], layout: "cutaway", media: id, closeup: true });
+    else if (span) mutate("/overlays", { at_word: span[0], until_word: span[1], kind: "image", media: id });
+    else { showBanner("Select the words it belongs to first, then click it."); bannerUntil = Date.now() + 5000; }
   }
 });
 
@@ -779,6 +783,7 @@ document.addEventListener("click", e => {
   document.querySelectorAll("#overlays .ov").forEach(el => el.classList.toggle("active", el.dataset.ov === ov));
   const base = `/overlays/${encodeURIComponent(ov)}`;
   if (e.target.matches("[data-asset]")) mutate(base, { asset: e.target.dataset.asset });
+  else if (e.target.closest("[data-ovlarge]")) mutate(base + "/large", {});
   else if (e.target.closest("[data-delov]")) mutate(base, null, "DELETE");
   else if (e.target.closest("[data-ovsearch]")) {
     const q = e.target.closest(".ov").querySelector("[data-ovq]").value;
@@ -809,12 +814,13 @@ document.addEventListener("change", async e => {
                              style: v === "off" ? "cut" : v, at: s.zoom_at ? s.zoom_at.join(",") : "" });
     return;
   }
-  const sl = e.target.dataset?.seglay || e.target.dataset?.segmedia;
+  const sl = e.target.dataset?.seglay || e.target.dataset?.segmedia || e.target.dataset?.segfrom;
   if (sl) {
     const seg = S.segments.find(x => x.id === sl);
     const row = e.target.closest(".item");
     if (seg) mutate("/segments", { from_word: seg.from_word, to_word: seg.to_word,
-      layout: row.querySelector("[data-seglay]").value, media: row.querySelector("[data-segmedia]").value });
+      layout: row.querySelector("[data-seglay]").value, media: row.querySelector("[data-segmedia]").value,
+      media_start: e.target.dataset.segmedia ? 0 : +(row.querySelector("[data-segfrom]")?.value || 0) });
   }
   if (e.target.id === "mon") mutate("/music", { enabled: e.target.checked });
   if (e.target.id === "mtrack" && e.target.value) mutate("/music", { track: e.target.value });

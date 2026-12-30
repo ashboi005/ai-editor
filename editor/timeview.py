@@ -84,7 +84,7 @@ def build(job: Job) -> dict:
 
     return {
         "version": plan.version, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs, "views": views,
-        "clips": {x.id: {"url": url + x.media, "role": x.role.value, "w": x.width, "h": x.height,
+        "clips": {x.id: {"url": url + x.media, "role": x.role.value, "pool": x.pool, "w": x.width, "h": x.height,
                          "frame": x.frame if x.role == Role.talk else render._media_mode(x), "duration": x.duration}
                   for x in clips if x.media},
         "src": {w.id: [w.start, w.end] for w in words},

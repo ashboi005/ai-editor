@@ -192,7 +192,7 @@ def _shown(clips: list[Clip], words: list[Word], plan: EditPlan, a: int, b: int)
     if seg.synced and clip.sync_offset is not None and clip.sync_to == said[0].word.clip:
         return clip, [p.word.start + clip.sync_offset for p in picks], seg
     began = next(p.start for p in placed if p.word.id >= seg.from_word)
-    return clip, [seg.media_start + p.start - began for p in picks], seg
+    return clip, [clip.at(seg.media_start + p.start - began) for p in picks], seg
 
 
 def _picture(job: Job, clip: Clip, t: float) -> bytes:
@@ -219,13 +219,21 @@ def _ask_vision(job: Job, what: str, shots: list[tuple[str, bytes]]) -> dict:
                        THING_SCHEMA, Path(d), model=(settings().get("ai_box") or {}).get("agy_model", "gemini-helium-high"), timeout=120, urgent=True)[0]
 
 
-def look_for(job: Job, what: str, a: int, b: int) -> Box:
-    """Find something by its description in the picture that's on screen during these words."""
+class Fits(EditError):
+    """It is as large as it gets without cutting it off."""
+
+
+def look_for(job: Job, what: str, a: int, b: int, media: str = "", start: float = 0.0) -> Box:
+    """Find something by its description in the picture that's on screen during these words
+    (media: in that clip, which is about to be shown on them)."""
     what = " ".join(what.split())[:200]
     if not what:
         raise EditError("Say what to zoom in on.")
     clips, words = _load(job)
-    clip, times, _ = _shown(clips, words, job.load("plan.json", EditPlan), a, b)
+    if coming := next((c for c in clips if c.id == media), None):
+        clip, times = coming, [0.0 if coming.role == Role.still else min(start + 0.5, coming.duration / 2 if coming.duration < 1 else coming.duration - 0.1)]
+    else:
+        clip, times, _ = _shown(clips, words, job.load("plan.json", EditPlan), a, b)
     shots = [(f"Picture {n}:", _picture(job, clip, t)) for n, t in enumerate(times, start=1)]
     try:
         data = _ask_vision(job, what, shots)
@@ -261,6 +269,8 @@ def zoom_to(job: Job, from_word: int, to_word: int, *, box: list[float] | None =
         spot = _box(box) if box else look_for(job, what, a, b)
     at = [spot[0] + spot[2] / 2, spot[1] + spot[3] / 2]
     z = factor or _closeness(job, clips, words, a, b, spot, at)
+    if z < 1.05:
+        raise Fits("That already fills the width of the screen, zooming in would cut it off.")
     return set_zoom(job, a, b, z, style, f"{at[0]:.4f},{at[1]:.4f}", label=label or (f"Zoom on {what}" if what else "Zoom on a spot"))
 
 
@@ -281,4 +291,6 @@ def _closeness(job: Job, clips: list[Clip], words: list[Word], a: int, b: int, s
         fits = seg.layout != "cutaway" or clip.role == Role.still or clip.landscape
         k = (min if fits else max)(W / clip.width, area / clip.height)
         w, h = spot[2] * clip.width * k, spot[3] * clip.height * k
+        if clip.reads:      # text is worth nothing with its ends cut off
+            return round(min(zoom.MAX_ZOOM, 0.92 * W / max(1.0, w), 0.6 * area / max(1.0, h)), 2)
     return round(max(1.15, min(zoom.MAX_ZOOM, 0.75 * W / max(1.0, w), 0.55 * H / max(1.0, h))), 2)

@@ -199,3 +199,20 @@ def _chain(seg: Segment, pieces) -> list[Segment]:
         elif not runs[-1] or runs[-1][-1].id != p.seg.id:
             runs[-1].append(p.seg)
     return next((r for r in runs if any(s.id == seg.id for s in r)), [seg])
+
+
+def closeup(clip: Clip, layout: str, W: int, H: int) -> tuple[float, list[float]] | None:
+    """How far to zoom into something to read so that its headline or number fills the width, and where."""
+    if not (clip.reads and clip.key and layout in ("cutaway", "split") and clip.width and clip.height):
+        return None
+    x, y, w, h = clip.key
+    area = H * SPLIT_TOP if layout == "split" else H
+    k = min(W / clip.width, area / clip.height)
+    z = min(2.2, 0.92 * W / max(1.0, w * clip.width * k), 0.6 * area / max(1.0, h * clip.height * k))
+    return (round(z, 2), [round(x + w / 2, 4), round(y + h / 2, 4)]) if z >= 1.12 else None
+
+
+def legible(clip: Clip, layout: str, W: int, H: int) -> str:
+    """The layout, or full screen if a tall page would shrink in the half above the speaker."""
+    small = layout == "split" and clip.reads and clip.width / max(1, clip.height) < W / (H * SPLIT_TOP)
+    return "cutaway" if small else layout

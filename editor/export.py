@@ -116,7 +116,15 @@ def build_xml(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
             src_in = max(0, F(run[0].src_start + c.sync_offset))
         else:
             src_in = F(seg.media_start + (run[0].out_start - run[0].seg_out_start))
-        dur = max(F(c.duration), en - st + src_in) if not still else en - st
+        whole = F(c.duration)
+        while c.pool and not still and whole > 0 and src_in + en - st > whole:      # it starts over when it ends
+            src_in %= whole
+            part = min(whole - src_in, en - st)
+            v2.append(x.clip(media_path(c), Path(c.src).name, st, st + part, src_in, whole, c.width, c.height, still=False))
+            st, src_in = st + part, 0
+        if en <= st:
+            continue
+        dur = max(whole, en - st + src_in) if not still else en - st
         v2.append(x.clip(media_path(c), Path(c.src).name, st, en, 0 if still else src_in, dur,
                          c.width, c.height, still=still))
     for ov in plan.overlays:

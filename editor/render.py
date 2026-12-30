@@ -233,7 +233,8 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
             g.add(f"[{idx}:v]setsar=1,format=yuv420p,split={len(idxs)}{outs}")
         else:
             start = max(0.0, min(first.seg.media_start, max(0.0, c.duration - 0.1)))
-            idx = g.inp("-ss", f"{start:.3f}", "-t", f"{seg_len + 0.5:.3f}", "-i", c.media)
+            again = ["-stream_loop", "-1"] if c.pool and start + seg_len > c.duration else []
+            idx = g.inp(*again, "-ss", f"{start:.3f}", "-t", f"{seg_len + 0.5:.3f}", "-i", c.media)
             g.add(f"[{idx}:v]setsar=1,fps={fps},tpad=stop_mode=clone:stop_duration={seg_len:.3f},"
                   f"split={len(idxs)}{outs}")
         for i, lab in zip(idxs, labels):

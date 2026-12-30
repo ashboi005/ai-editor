@@ -22,6 +22,7 @@ from editor.job import Job
 from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Split, Word
 from editor.pipeline import latest_output, load_assets, looks, plan_from_words, ranges_from_words
 from editor.timeline import place_words, total
+from editor import zoom as zooming
 from editor.zoom import MAX_ZOOM, parse_focus
 
 FRAMES = {"fill", "fitblur", "speaker"}
@@ -371,9 +372,29 @@ def _clear_range(segs: list[Segment], a: int, b: int) -> list[Segment]:
     return out
 
 
+def span_of(plan: EditPlan, words: list[Word], a: int, b: int) -> float:
+    """How long words a..b take in the edit."""
+    said = [p for p in place_words(words, plan.ranges) if a <= p.word.id <= b]
+    return said[-1].end - said[0].start if said else 0.0
+
+
+def long_enough(plan: EditPlan, words: list[Word], a: int, b: int, want: float = 2.6, but: str = "") -> int:
+    """The last word to show something on so that there's time to read it: b, or a later one if nothing else is there."""
+    taken = [(s.from_word, s.to_word) for s in plan.segments if s.media] + [(o.at_word, o.until_word) for o in plan.overlays if o.id != but]
+    said = [p for p in place_words(words, plan.ranges) if p.word.id >= a]
+    for p in said:
+        if p.word.id > b:
+            if any(x <= p.word.id <= y for x, y in taken):
+                break
+            b = p.word.id
+        if p.word.id >= b and p.end - said[0].start >= want:
+            break
+    return b
+
+
 def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str | None = None,
                zoom: float = 1.0, media_start: float = 0.0, synced: bool | None = None,
-               label: str | None = None) -> EditPlan:
+               label: str | None = None, closeup: bool = False) -> EditPlan:
     """Apply a layout to words from_word..to_word. layout "face" with zoom 1.0 resets that span."""
     if layout not in LAYOUTS:
         raise EditError(f"Unknown layout '{layout}' (use {', '.join(LAYOUTS)})")
@@ -390,11 +411,17 @@ def set_layout(job: Job, from_word: int, to_word: int, layout: str, media: str |
     zoom = max(1.0, min(1.4, float(zoom or 1.0)))
 
     def fn(plan: EditPlan) -> None:
+        nonlocal media_start
+        if layout != "face":
+            media_start = clip.start_for(media_start, span_of(plan, words, a, b))
         segs = _clear_range(plan.segments, a, b)
         if layout != "face" or zoom > 1.0:
             segs.append(Segment(id=_next_id("s", [s.id for s in segs]), from_word=a, to_word=b,
                                 layout=layout, media=media if layout != "face" else None, zoom=zoom,
                                 media_start=max(0.0, float(media_start or 0)), synced=bool(synced)))
+            v = settings().video
+            if closeup and layout != "face" and zoom == 1.0 and (near := zooming.closeup(clip, layout, v.width, v.height)):
+                segs[-1].zoom, segs[-1].zoom_at = near
         plan.segments = sorted(segs, key=lambda s: s.from_word)
     what = layout if layout != "face" or zoom == 1.0 else f"zoom {zoom:.2f}"
     return edit_plan(job, label or f"Layout {what} on words {a}-{b}", fn)

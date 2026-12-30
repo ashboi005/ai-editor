@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from editor.job import Job
-from editor.models import EditPlan
+from editor.models import Clip, EditPlan
 
 STATE_FILES = ["words.json", "plan.json", "clips.json", "people.json"]
 MAX_SNAPSHOTS = 50
@@ -75,11 +75,15 @@ def undo(job: Job) -> str | None:
         if not snaps:
             return None
         last = snaps[-1]
+        box = [c for c in job.load("clips.json", list[Clip]) if c.pool] if job.has("clips.json") else []
         for name in STATE_FILES:
             if (last / name).exists():
                 shutil.copy2(last / name, job.file(name))
             elif name == "people.json":      # nobody had been looked for yet
                 job.file(name).unlink(missing_ok=True)
+        if box:         # putting images into the box isn't an undo step: those added since stay
+            clips, now = job.load("clips.json", list[Clip]), {c.id: c for c in box}
+            job.save("clips.json", [now.pop(c.id, c) for c in clips] + list(now.values()))
         label = json.loads((last / "meta.json").read_text(encoding="utf-8")).get("label", "")
         shutil.rmtree(last, ignore_errors=True)
         return label

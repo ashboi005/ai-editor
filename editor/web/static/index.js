@@ -38,6 +38,7 @@ function setMode(m) {
   $("#droptext").textContent = MODES[m].drop;
   $("#drophint").textContent = MODES[m].hint;
   $("#pick").accept = MODES[m].accept; $("#pick").multiple = !capOnly;
+  $("#picsbox").hidden = m !== "one";
   $("#clipsform").hidden = !on; $("#usellmbox").hidden = m !== "one";
   $("#captionsform").hidden = !capOnly; $("#briefbox").hidden = capOnly;
   $("#go").textContent = MODES[m].go;
@@ -84,12 +85,28 @@ const drop = $("#drop");
 ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 
+// Images the AI may use where they fit. Screenshots in the list above are shown in any case.
+let pics = [];      // [{file, url}]
+function renderPics() {
+  $("#pics").innerHTML = pics.map((p, i) => `<figure title="${esc(p.file.name)}"><img src="${p.url}" alt="${esc(p.file.name)}"><button type="button" class="x" data-pic="${i}" aria-label="Remove ${esc(p.file.name)}">✕</button></figure>`).join("");
+}
+function addPics(list) {
+  for (const f of list) if (f.type.startsWith("image/")) pics.push({ file: f, url: URL.createObjectURL(f) });
+  renderPics();
+}
+$("#picspick").addEventListener("change", e => { addPics(e.target.files); e.target.value = ""; });
+$("#pics").addEventListener("click", e => { const b = e.target.closest("[data-pic]"); if (b) { URL.revokeObjectURL(pics.splice(+b.dataset.pic, 1)[0].url); renderPics(); } });
+["dragenter", "dragover"].forEach(ev => $("#picsbox").addEventListener(ev, e => { e.preventDefault(); $("#picsdrop").classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => $("#picsbox").addEventListener(ev, e => { e.preventDefault(); $("#picsdrop").classList.remove("over"); }));
+$("#picsbox").addEventListener("drop", e => addPics(e.dataTransfer.files));
+
 $("#go").addEventListener("click", () => {
   // The server keeps a temporary copy while saving, so a big recording briefly needs twice its size.
   const need = picked.reduce((n, p) => n + p.file.size, 0) * 2.1 / 1e9;
   if (need > freeGb && !confirm(`This needs about ${need.toFixed(0)} GB for a moment and only ${freeGb} GB is free. Try anyway?`)) return;
   const fd = new FormData();
   picked.forEach(p => fd.append("files", p.file, p.file.name));
+  if (mode === "one") pics.forEach(p => fd.append("files", p.file, p.file.name));
   if (mode === "clips") fd.append("meta", JSON.stringify({
     name: $("#name").value.trim(), request: { ...clips.value(), brief: brief ? brief.value() : {} } }));
   else if (mode === "captions") {
@@ -100,7 +117,7 @@ $("#go").addEventListener("click", () => {
     name: $("#name").value.trim(),
     use_llm: $("#usellm").checked,
     brief: brief ? brief.value() : null,
-    items: picked.map(p => ({ role: p.role === "auto" ? null : p.role, note: p.note.trim() })),
+    items: [...picked.map(p => ({ role: p.role === "auto" ? null : p.role, note: p.note.trim() })), ...pics.map(() => ({ role: "pool" }))],
   }));
   const xhr = new XMLHttpRequest();
   const prog = $("#prog"), bar = prog.querySelector("div"), label = prog.querySelector("span");

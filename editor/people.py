@@ -467,8 +467,9 @@ def apply(job: Job, clips: list[Clip], words: list[Word], found: People, who: di
     for c in clips:
         if c.role == Role.talk and c.frame == "fitblur" and found.spots.get(c.id) and (settings().get("people") or {}).get("follow", True):
             c.frame = "speaker"
+    from editor import pool  # late import: it builds on edits, which gets here through the pipeline
     job.save("people.json", found)
-    job.save("clips.json", clips)
+    pool.save_clips(job, clips)
     job.save("words.json", words)
 
 

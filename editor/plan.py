@@ -66,18 +66,20 @@ Return:
   * face: speaker only, used ONLY to add a zoom (zoom 1.1-1.25) on an emphatic line.
   media = a clip id from the media list ("" for face). zoom = 1.0 unless it's a zoom.
   zoom_style: smooth = glides in within half a second, holds, glides out (use this for nearly all) | impact = fast punch-in, only for a punchline or shock of 1-6 words | slow_in = slow push over one whole tense or emotional sentence. A zoom covers a full phrase of at least 1.2 s.
-  Every user media item should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Zooms: as often as the creator's wishes say.
+  Every item under "User media" should appear at least once, near where it's relevant (use file names and notes). Segments 2-6 s long, never overlapping. Zooms: as often as the creator's wishes say.
 - overlays: small image cards that pop up while a thing is mentioned (1.5-4 s):
   * logo: brand/company/console/game logo when the brand is named. query = the brand name only, e.g. "PlayStation", "NVIDIA", "Xbox".
     When several brands are named together, or the speaker means a whole category ("AI tools", "consoles"), never pick one brand for it: query = 2-4 brand names separated by commas, e.g. "OpenAI, Claude, Gemini" or "PlayStation, Xbox, Nintendo". They appear side by side in one card.
   * photo: a product, device or news visual. query = a specific web image search, e.g. "PS6 console leaked render 2026", "RTX 5090 graphics card".
-  * image: show one of the user's screenshots as a card instead of a cutaway; media = its clip id, query = "".
+  * image: show one of the user's screenshots or own images as a card instead of a cutaway; media = its clip id, query = "".
   media = "" for logo/photo. position: "top" normally, "center" during a cutaway-free stretch with nothing at the top.
   Go through the whole transcript in order and make a card for EVERY specific product, device, app, service or brand the speaker names (their laptop, phone, MacBook, each tool they use) and for each category that has well-known brands. These cards are what makes the video interesting, so don't skip nameable things; do skip abstract ideas ("time", "setup", "job", "editing").
   at_word..until_word must be the exact words where the thing is NAMED, never later. If the speaker corrects a name ("Groq, not Grok"), show only the one they mean. Transcription can garble names ("ESO Predator" = Acer Predator): search for the real product.
   As many as the creator's wishes say (if two are too close, keep the more visual one), none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble. Don't repeat the same card.
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
 - hooks: 3 different options for the on-screen title of the first seconds, best first: one that states the payoff, one question, one bold claim. Each 3-7 punchy words, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
+
+"The creator's own images" (ids i1, i2 ...) were picked by hand for this video, so they come before anything from the web: wherever one shows what is being said, use it instead of a logo or photo search. Use every one that fits a moment, at the exact words it belongs to (compare what it shows with what is said: names, numbers, claims), each only once, and leave out those that fit nowhere. Something to read (headline, web page, chart, table, app screenshot, post) goes into a segment, cutaway or split, 2-4 s long, so that it's large enough; a product photo, logo or picture can also be an image card.
 
 The creator's wishes come first: where they conflict with the guidelines above, follow the wishes.
 Use only ids that appear in the transcript."""
@@ -92,7 +94,10 @@ def _context(clips: list[Clip], words: list[Word], plan: EditPlan, brief: Brief)
         f"{'landscape' if c.landscape else 'portrait'}"
         + (f" {c.duration:.0f}s" if c.role == Role.broll else "")
         + f" file={Path(c.src).name}" + (f" note={c.note}" if c.note else "")
-        for c in media) or "(none)"
+        for c in media if not c.pool) or "(none)"
+    if own := [c for c in media if c.pool]:
+        mlines += "\n\nThe creator's own images:\n" + "\n".join(
+            f"{c.id}: {'landscape' if c.landscape else 'portrait'} file={c.src}" + (f" shows: {c.about}" if c.about else "") for c in own)
     moods = ", ".join(music_mod.moods()) or "(no music library)"
     return (f"{wishes(brief)}\n\nVideo length: {total(plan.ranges):.1f}s\n\nUser media:\n{mlines}\n\n"
             f"Music moods: {moods}\n\nTranscript:\n{tlines}")
@@ -180,7 +185,7 @@ def generic_ai(query: str, nearby: list[str], covered: list[str]) -> str:
 
 def fallback(clips: list[Clip], words: list[Word], plan: EditPlan) -> EditPlan:
     """No LLM: show each user media item once as a ~3 s cutaway, spread across the video."""
-    media = [c for c in clips if c.role != Role.talk]
+    media = [c for c in clips if c.role != Role.talk and not c.pool]
     placed = place_words(words, plan.ranges)
     if media and placed:
         length = total(plan.ranges)
@@ -205,7 +210,7 @@ def place_unused(clips: list[Clip], words: list[Word], plan: EditPlan) -> None:
     """Every uploaded screenshot / recording should appear: give any the LLM skipped a ~3 s
     cutaway in the largest gap between existing layouts."""
     used = {s.media for s in plan.segments} | {c for o in plan.overlays for c in o.candidates}
-    missing = [c for c in clips if c.role != Role.talk and c.id not in used]
+    missing = [c for c in clips if c.role != Role.talk and not c.pool and c.id not in used]
     if not missing:
         return
     placed = place_words(words, plan.ranges)

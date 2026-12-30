@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import camera, cast, edits, export, llm, purge, sessions, subtitles, timeview
+from editor import camera, cast, edits, export, llm, pool, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -292,7 +292,9 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             s["session"] = sessions.ui(job)
         if subtitles.is_captions(job):
             s["captions"] = subtitles.load(job).model_dump()
-        elif LIVE.get() and s.get("plan") and job.media_dir.exists():
+        else:
+            s["pool"] = pool.ui(job)
+        if not subtitles.is_captions(job) and LIVE.get() and s.get("plan") and job.media_dir.exists():
             s["timeline"] = timeview.build(job)
         return s
 
@@ -306,6 +308,16 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                 shutil.copyfileobj(f.file, fh, 4 * 1024 * 1024)
             out.append(dest)
         return out
+
+    async def fill_box(job: Job, files: list[UploadFile]) -> list[str]:
+        """Images into the video's image box; what they show is written down in the background."""
+        notes, added = [], 0
+        for f in files:         # one at a time: a phone's photos are large
+            new, said = await run_in_threadpool(pool.add, job, [(f.filename or "image", await f.read(pool.MAX_MB * 1024 * 1024 + 1))])
+            added, notes = added + len(new), notes + [n for n in said if n not in notes]
+        if added:
+            threading.Thread(target=pool.describe, args=(job,), name="image-box", daemon=True).start()
+        return notes
 
     def resume(job: Job) -> None:
         """At start: a job interrupted by a restart would otherwise look busy forever. Clips of a
@@ -465,7 +477,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             except FileNotFoundError:       # being deleted right now
                 continue
             out.append({"id": job.id, "status": s["status"], "plan": s.get("plan"),
-                        "clips": len(s.get("clips", [])), "final": "final" in s,
+                        "clips": sum(not c["pool"] for c in s.get("clips", [])), "final": "final" in s,
                         "session": len(sessions.load(job).topics) if sessions.is_session(job) else None,
                         "captions": subtitles.is_captions(job),
                         "preview": s.get("preview", {}).get("url"), "mb": mb})
@@ -484,9 +496,16 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             brief = briefs.Brief.model_validate(m.get("brief") or {})
         except ValueError as e:
             raise HTTPException(400, f"Something in the brief isn't valid: {e}")
+        # Images for the AI to choose from go into the video's image box, the rest is what the video is made of.
+        boxed = [f for i, f in enumerate(files) if i < len(items) and items[i].get("role") == "pool"]
+        if len(boxed) == len(files):
+            raise HTTPException(400, "Add at least one video you talk in.")
+        files, items = [f for f in files if f not in boxed], [it for it in items if it.get("role") != "pool"]
         job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
         up, roles, notes = job.dir / "uploads", {}, {}
         saved = await run_in_threadpool(save_uploads, files, job)
+        if boxed:
+            await fill_box(job, boxed)
         for i, dest in enumerate(saved):
             name, item = dest.name, items[i] if i < len(items) else {}
             if item.get("role") in {r.value for r in Role}:
@@ -725,6 +744,19 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.delete("/api/jobs/{job_id}/segments/{seg_id}")
     def delete_segment(job_id: str, seg_id: str):
         return edit(full_edit(job_id), edits.remove_segment, seg_id)
+
+    @app.post("/api/jobs/{job_id}/pool")
+    async def post_pool(job_id: str, files: list[UploadFile] = File(...)):
+        """The image box: pictures the AI can choose from, at any time."""
+        job = full_edit(job_id)
+        if job.status().get("state") == "archived":
+            raise HTTPException(409, "The media of this video was deleted, so it can't be edited any more.")
+        notes = await fill_box(job, files)
+        return {**await run_in_threadpool(state, job), "notes": notes}
+
+    @app.delete("/api/jobs/{job_id}/pool/{image_id}")
+    def delete_pool(job_id: str, image_id: str):
+        return edit(full_edit(job_id), pool.remove, image_id)
 
     @app.post("/api/jobs/{job_id}/overlays")
     def post_overlay(job_id: str, body: OverlayBody):

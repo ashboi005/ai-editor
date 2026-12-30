@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, camera, cast, edits, history, llm, people, transcribe
+from editor import agy, camera, cast, edits, history, llm, people, pool, transcribe
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
@@ -80,10 +80,11 @@ Picture:
 - remove_layout: target = layout id (s1, s2...).
 Image cards (small pictures that pop up):
 - add_image: ids = [first, last word id while it shows], target = "logo" (brand logo, text = brand name only; several logos in one card: comma-separated, "OpenAI, Claude, Gemini") or "photo" (text = specific image search like "PS6 console render") or a screenshot clip id (text = "").
-- swap_image: show the next already-found option. target = overlay id (o1, o2...).
+- swap_image: show another picture on an existing card. target = overlay id (o1, o2...), text = the clip id of one of the creator's own images (i1, i2...) or screenshots, or "" for the next already-found option.
 - search_image: find different images. target = overlay id, text = new search query (for a logo card, comma-separated names show several logos).
 - remove_image: target = overlay id.
 - move_image: show an existing card on other words. target = overlay id, ids = [first, last word id].
+The creator's image box: clips with ids i1, i2... are images they picked by hand; "shows" says what is in each. "My images", "the photos I uploaded" or a file name mean these. Whenever pictures are to be added, changed or found, take a fitting one from the box before searching the web: swap_image with its id on the card that is there, add_image with its id as target, or, for something to read (headline, web page, chart, table, app screenshot, post), layout cutaway or split with its id on 2-4 s of words (remove_image a card on the same words). Each at the words it belongs to, each once; say in reply which ones fit nowhere.
 Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
@@ -145,8 +146,8 @@ def _context(job: Job) -> str:
     def by(w) -> str:
         return f"[{w.clip} {w.who}]" if w.who else f"[{w.clip}]"
     clip_lines = "\n".join(
-        f"{c.id}: {c.role.value} frame={c.frame} {'landscape' if c.landscape else 'portrait'} "
-        f"file={Path(c.src).name}" + (f" note={c.note}" if c.note else "") for c in clips)
+        f"{c.id}: {c.role.value} frame={c.frame} {'landscape' if c.landscape else 'portrait'}"
+        + pool.line(c) for c in clips)
     seg_lines = "\n".join(
         f"{s.id}: words {s.from_word}-{s.to_word} {s.layout}"
         + (f" media={s.media}" if s.media else "")
@@ -242,6 +243,8 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "ids": [min(ids), max(ids)], "text": text, "target": target})
         elif kind == "move_image" and target in ov_ids and ids:
             good.append({"op": kind, "target": target, "ids": [min(ids), max(ids)]})
+        elif kind == "swap_image" and target in ov_ids and text in still_ids:
+            good.append({"op": kind, "target": target, "text": text})
         elif kind in ("swap_image", "remove_image") and target in ov_ids:
             good.append({"op": kind, "target": target})
         elif kind == "search_image" and target in ov_ids and text:
@@ -324,6 +327,8 @@ def _apply_one(job: Job, op: dict) -> list[str] | None:
             edits.add_overlay(job, *op["ids"], target, query=text)
         else:
             edits.add_overlay(job, *op["ids"], "image", media=target)
+    elif kind == "swap_image" and text:
+        edits.use_media(job, target, text)
     elif kind == "swap_image":
         edits.next_asset(job, target)
     elif kind == "search_image":
@@ -514,6 +519,7 @@ def ai_edit(job: Job, prompt: str, selected: list[int] = (), playhead: float | N
     if not llm.available() and not agy.exe():
         raise EditError("No AI available: sign in to Antigravity, or add GROQ_API_KEY / GEMINI_API_KEY to .env.")
     _load(job)
+    pool.describe(job)
     data, provider = _ask(job, _request(job, prompt, list(selected), playhead))
     # Loaded after the AI answered: other edits may have happened while it was thinking.
     clips, words = _load(job)

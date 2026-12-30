@@ -81,8 +81,9 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
     # Fields that came later are left out while unused, or every older preview would count as outdated.
     # Who says a word only shows if the picture follows them: that is what the views say.
     unused = {"segments": {i: {"auto"} | ({"show"} if s.show is None else set()) for i, s in enumerate(plan.segments)}}
+    shown = {s.media for s in plan.segments}        # the image box holds more than the video shows
     parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),
-             *(c.model_dump_json() for c in clips), *(w.model_dump_json(exclude={"who"}) for w in words)]
+             *(c.model_dump_json(exclude={"pool", "about"}) for c in clips if not c.pool or c.id in shown), *(w.model_dump_json(exclude={"who"}) for w in words)]
     fps = settings().video.fps
     seen = people.views(job, clips, plan.segments, place_words(words, plan.ranges), total(plan.ranges), fps)
     parts += [f"{s.start} {s.end} {s.view} {people.MAX_BLOWUP} {people.SMALL_CROP}" for s in seen if s.view]
@@ -281,7 +282,12 @@ def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, 
     start = plan.model_copy(deep=True)
     job.set_status("processing", "plan", "Planning layouts, images and music")
     brief = briefs.load(job)
-    from editor import camera  # late import: it builds on edits, which imports this module
+    from editor import camera, pool  # late import: they build on edits, which imports this module
+    if use_llm and pool.of(job):
+        job.set_status("processing", "plan", "Looking at your images")
+        pool.describe(job, retry=True)
+        job.set_status("processing", "plan", "Planning layouts, images and music")
+    clips = job.load("clips.json", list[Clip])      # with the images that were added meanwhile
     with ThreadPoolExecutor(1, thread_name_prefix="camera") as pool:
         found = people.load(job) if brief.camera != "none" and any(c.frame == "speaker" for c in clips) else None
         watching = pool.submit(camera.watch, job, clips, plan.ranges, found) if found else None
@@ -305,6 +311,8 @@ def _dress(job: Job, clips: list[Clip], use_llm: bool, quality: str, t0: float, 
         if now != start:
             plan = visual.keep_meanwhile(planned, start, now)
             history.change_plans(job, steps, lambda p: visual.keep_meanwhile(planned, start, p))
+        there = {c.id for c in job.load("clips.json", list[Clip])}
+        plan.segments = [s for s in plan.segments if not s.media or s.media in there]     # an image was removed meanwhile
         plan.version = max(plan.version, now.version) + (1 if history.entries(job) else 0)
         job.save("plan.json", plan)
     if plan.music and plan.music.track:

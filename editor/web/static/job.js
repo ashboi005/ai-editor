@@ -50,7 +50,7 @@ function setState(s) {
   render();
   if (S.captions && TL.on) TL.show(false, true);     // nothing to cut there
   TL.update();
-  if (BUSY.has(s.status.state)) pollTimer = setTimeout(load, 1500);
+  if (BUSY.has(s.status.state) || s.pool?.looking) pollTimer = setTimeout(load, 1500);
 }
 
 function previewStale() {
@@ -159,6 +159,7 @@ function render() {
   renderClips();
   renderPeople();
   renderSegments();
+  renderPool();
   renderOverlays();
   renderMusic();
   renderReview();
@@ -197,7 +198,7 @@ function renderCheck() {
 
 function renderClips() {
   if (!S.clips) { fill($("#clips"), '<div class="muted">Processing…</div>'); return; }
-  fill($("#clips"), S.clips.map(c => {
+  fill($("#clips"), S.clips.filter(c => !c.pool).map(c => {
     const frame = c.role === "still" ? "" : `
       <select data-clip="${esc(c.id)}" title="How this clip fits the vertical frame">
         <option value="fill" ${c.frame === "fill" ? "selected" : ""}>Fill (crop)</option>
@@ -339,6 +340,57 @@ function ovCard(o) {
       </div>
     </div>`;
 }
+
+// The image box: everything the user picked for this video, uploaded in one go.
+function renderPool() {
+  const box = $("#pool"), p = S.pool, st = S.status.state, gone = st === "archived";
+  $("#pooldrop").hidden = gone;
+  if (!p?.images.length || gone) { fill(box, gone ? '<div class="muted">The files of this video were deleted.</div>' : ""); return; }
+  const choosing = BUSY.has(st) && ["plan", "assets", "render", "review"].includes(S.status.stage) && st === "processing";
+  const left = p.images.filter(i => !i.used).length, ready = !!S.plan && !BUSY.has(st);
+  fill(box, `
+    <div class="pool">${p.images.map(i => `
+      <figure class="${i.used ? "used" : ""}" data-pool="${esc(i.id)}" title="${esc(i.name + (i.about ? "\n" + i.about : ""))}">
+        <img src="${esc(i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">
+        ${i.used ? "<b>in video</b>" : ""}<button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">✕</button>
+      </figure>`).join("")}</div>
+    <div class="muted small">${p.looking ? "The AI is looking at what they show…" : ready ? "Select words and click an image to put it there, or let the AI do it:" :
+      choosing ? "The AI has started placing images. Ones you add now can go in when it's done." : "The AI chooses from these when it gets to the images."}</div>
+    ${ready ? `<button data-poolgo ${left ? "" : "disabled"}>${left ? "Let AI place them" : "All are in the video"}</button>` : ""}`);
+}
+async function addToPool(list) {
+  const files = [...list].filter(f => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(f.name));
+  if (!files.length) return;
+  const label = $("#pooldrop"), was = [...label.childNodes];
+  label.classList.add("busy"); label.replaceChildren(`Uploading ${files.length} image${files.length === 1 ? "" : "s"}…`);
+  const fd = new FormData(); files.forEach(f => fd.append("files", f, f.name));
+  try {       // not through mutate: this may take a while, and works while the video is processed
+    const r = await fetch(jobUrl("/pool"), { method: "POST", body: fd });
+    const data = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(data?.detail || r.statusText);
+    setState(data);
+    if (data.notes.length) { showBanner(data.notes.join(" "), true); bannerUntil = Date.now() + 10000; }
+  } catch (e) { showBanner(e.message, true); bannerUntil = Date.now() + 10000; }
+  finally { label.classList.remove("busy"); label.replaceChildren(...was); }
+}
+$("#poolpick").addEventListener("change", e => { addToPool(e.target.files); e.target.value = ""; });
+["dragenter", "dragover"].forEach(ev => $("#p-pool").addEventListener(ev, e => { e.preventDefault(); $("#pooldrop").classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => $("#p-pool").addEventListener(ev, e => { e.preventDefault(); $("#pooldrop").classList.remove("over"); }));
+$("#p-pool").addEventListener("drop", e => addToPool(e.dataTransfer.files));
+$("#pool").addEventListener("click", e => {
+  const id = e.target.closest("[data-pool]")?.dataset.pool;
+  const go = e.target.closest("[data-poolgo]");
+  if (go) {
+    if (busy) return;
+    go.disabled = true; go.textContent = "Placing them… (about a minute)";
+    sendPrompt("Put my own images from the image box into the video where they fit best. Where a web image shows the same thing, use mine instead. Leave out the ones that fit nowhere.", true).then(renderPool);
+  } else if (e.target.closest("[data-poolrm]")) mutate(`/pool/${encodeURIComponent(id)}`, null, "DELETE");
+  else if (id && S.plan) {
+    const span = selSpan();
+    if (span) mutate("/overlays", { at_word: span[0], until_word: span[1], kind: "image", media: id });
+    else { showBanner("Select the words it belongs to first, then click the image."); bannerUntil = Date.now() + 5000; }
+  }
+});
 
 function renderOverlays() {
   const box = $("#overlays");
@@ -828,17 +880,17 @@ function renderChat() {  // earlier messages, once after a page load
   chatShown = true;
   S.chat.forEach(m => { log("you", m.prompt); if (m.reply) log("ai", m.reply); (m.notes || []).forEach(n => log("note", n)); });
 }
-async function sendPrompt() {
+async function sendPrompt(text = "", everywhere = false) {
   chatShown = true;
-  const prompt = $("#prompt").value.trim();
+  const prompt = text || $("#prompt").value.trim();
   if (!prompt || busy) return;
   log("you", prompt);
-  $("#prompt").value = "";
+  if (!text) $("#prompt").value = "";
   $("#send").disabled = true; $("#send").textContent = "Thinking…";
   const t0 = Date.now(), tick = setInterval(() => { $("#send").textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
   busy = true;
   try {
-    const r = await api(jobUrl("/ai"), { json: { prompt, selected: [...sel].sort((a, b) => a - b), playhead: (TL.on ? TL.t : editTime(video.currentTime)) || null } });
+    const r = await api(jobUrl("/ai"), { json: { prompt, selected: everywhere ? [] : [...sel].sort((a, b) => a - b), playhead: everywhere ? null : (TL.on ? TL.t : editTime(video.currentTime)) || null } });
     if (r.result.reply) log("ai", r.result.reply);
     r.result.notes.forEach(n => log("note", n));
     setState(r.state);
@@ -848,7 +900,7 @@ async function sendPrompt() {
     clearInterval(tick); busy = false; $("#send").disabled = false; $("#send").textContent = "Apply";
   }
 }
-$("#send").onclick = sendPrompt;
+$("#send").onclick = () => sendPrompt();
 $("#prompt").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); }
 });

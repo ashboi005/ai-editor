@@ -601,6 +601,21 @@ def next_asset(job: Job, ov_id: str) -> EditPlan:
     return edit_plan(job, f"Next image on {ov_id}", fn)
 
 
+def use_media(job: Job, ov_id: str, media: str) -> EditPlan:
+    """Put one of the user's own images on a card that's already there."""
+    with job.lock:
+        clip = next((c for c in _load(job)[0] if c.id == media and c.role == Role.still), None)
+        if clip is None:
+            raise EditError("That image isn't there any more.")
+        a = assets.from_clip(job, _overlay(job.load("plan.json", EditPlan), ov_id), clip)
+
+        def fn(plan: EditPlan) -> None:
+            o = _overlay(plan, ov_id)
+            o.candidates, o.asset = [a.id] + [c for c in o.candidates if c != a.id], a.id
+            o.kind, o.query = "image", ""
+        return edit_plan(job, f"Use {Path(clip.src).name[:40]} on {ov_id}", fn)
+
+
 def requery(job: Job, ov_id: str, query: str) -> EditPlan:
     query = query.strip()
     if not query:
@@ -731,7 +746,7 @@ def ui_state(job: Job) -> dict:
         clips = job.load("clips.json", list[Clip])
         out["clips"] = [{"id": c.id, "name": Path(c.src).name, "role": c.role.value,
                          "frame": c.frame, "landscape": c.landscape, "w": c.width, "h": c.height, "duration": round(c.duration, 2),
-                         "note": c.note, "sync_to": c.sync_to, "sync_offset": c.sync_offset} for c in clips]
+                         "note": c.note, "pool": c.pool, "sync_to": c.sync_to, "sync_offset": c.sync_offset} for c in clips]
     if job.has("words.json") and job.has("plan.json"):
         words = job.load("words.json", list[Word])
         plan = job.load("plan.json", EditPlan)

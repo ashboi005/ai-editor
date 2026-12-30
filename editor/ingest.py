@@ -112,5 +112,5 @@ def ingest(job: Job, files: list[Path], roles: dict[str, Role] | None = None,
 
     if not any(c.role == Role.talk for c in clips):
         raise ValueError("No clip with speech found. Mark at least one clip as 'talk'.")
-    job.save("clips.json", clips)
-    return clips
+    from editor import pool  # late import: it builds on edits, which gets here through the pipeline
+    return pool.save_clips(job, clips)

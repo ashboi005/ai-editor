@@ -26,6 +26,8 @@ class Clip(BaseModel):
     duration: float = 0.0
     has_audio: bool = False
     note: str = ""
+    pool: bool = False        # from the image box (pool.py): the AI may use it, but doesn't have to
+    about: str = ""           # what the image shows, in the words of a vision model
     # "fill" crops to 9:16; "fitblur" letterboxes over a blurred copy (good for landscape screens);
     # "speaker" crops to whoever is talking (people.py), and is "fitblur" where nobody is known
     frame: str = "fill"

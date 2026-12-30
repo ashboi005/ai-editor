@@ -23,7 +23,7 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from editor import agy, ai_edit, ff, history, llm, people, transcribe
+from editor import agy, ai_edit, ff, history, llm, people, pool, transcribe
 from editor import brief as briefs
 from editor.clean import norm
 from editor.config import secret, settings
@@ -82,7 +82,7 @@ Operations (fields that don't apply: ids = [], text = "", target = ""):
 - remove_layout: target = layout id.  zoom: ids = [first, last], text = "1.2 smooth" (smooth | impact | slow_in | slow_out).  remove_zoom: ids = [first, last].
 - add_image (searches the web for a new image; use it when a product, game, person, app or company is named with nothing on screen, at most 3 per review, never on words that already have a card): ids = [first, last], target = "logo" (text = brand, or comma-separated brands) | "photo" (text = image search) | screenshot clip id.
 - move_image: target = card id, ids = [first, last word id] to show it on instead. When you cut a take that carries an image card, move the card to the same words in the take you keep; never remove a good image just because its line was cut.
-- swap_image / remove_image: target = card id.  search_image: target = card id, text = better search query.
+- swap_image / remove_image: target = card id; swap_image may name one of the creator's own images (i1, i2...) in text.  search_image: target = card id, text = better search query.
 - music: text = mood | "next" | "off" | "on".  music_volume: text = dB like "-24".
 
 Return:
@@ -111,8 +111,7 @@ def build_context(job: Job) -> tuple[str, list[tuple[float, str]]]:
     amap = load_assets(job)
 
     clip_lines = "\n".join(
-        f"{c.id}: {c.role.value} {'landscape' if c.landscape else 'portrait'} file={Path(c.src).name}"
-        + (f" note={c.note}" if c.note else "") for c in clips)
+        f"{c.id}: {c.role.value} {'landscape' if c.landscape else 'portrait'}{pool.line(c)}" for c in clips)
     rows = []
     for w in words:
         t = f"{pmap[w.id].start:.1f}" if w.id in pmap else "-"

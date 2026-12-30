@@ -112,21 +112,27 @@ def clean(x: np.ndarray, workers: int = 1) -> np.ndarray:
             if at:
                 block[:, :over] = block[:, :over] * fade + out[:, at:at + over] * (1 - fade)
             out[:, at:end] = block
-    # Taking the echo out makes it quieter; the loud moments keep their level.
-    def loud(v: np.ndarray) -> float:
-        k = RATE // 20
-        level = (v[:, :v.shape[1] // k * k].reshape(len(v), -1, k) ** 2).mean((0, 2))
-        return float(np.sqrt(np.percentile(level, 95))) if len(level) else 0.0
-    before, after = loud(x), loud(out)
+    # Taking the echo out makes it quieter. The speech keeps its level, or the final loudness
+    # step would turn everything up, the music too.
+    before, after = _speech_level(x), _speech_level(out)
     if before > 0 and after > 0:
         out *= min(before / after, 4.0)
-    peak = float(np.abs(out).max()) if out.size else 0.0
-    return out * min(1.0, 0.98 / peak) if peak else out
+    over_top = np.abs(out) > 0.9         # the few peaks this pushes too high are rounded off
+    out[over_top] = np.sign(out[over_top]) * (0.9 + 0.1 * np.tanh((np.abs(out[over_top]) - 0.9) / 0.1))
+    return out
+
+
+def _speech_level(x: np.ndarray) -> float:
+    """Average level while someone speaks (the quiet 10 dB below the average don't count)."""
+    k = RATE // 10
+    power = (x[:, :x.shape[1] // k * k].reshape(len(x), -1, k) ** 2).mean((0, 2))
+    return float(np.sqrt(power[power >= power.mean() / 10].mean())) if len(power) else 0.0
 
 
 def clean_file(src: Path, dest: Path) -> None:
     raw = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-i", str(src), "-map", "0:a:0",
-                          "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+                          # follow the file's timestamps like a render does (a late start, a phone's small corrections)
+                          "-af", "aresample=async=1000:first_pts=0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"], capture_output=True, check=True).stdout
     x = np.frombuffer(raw, np.float32).reshape(-1, 2).T
     if np.array_equal(x[0], x[1]):       # really one microphone: don't do the work twice
         x = x[:1]

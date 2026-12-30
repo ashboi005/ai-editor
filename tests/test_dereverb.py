@@ -56,6 +56,25 @@ def test_takes_echo_out_and_keeps_the_timing(room, monkeypatch):
     assert closeness(dry, pieces[0]) > closeness(dry, wet[0]) + 2
 
 
+def test_speech_keeps_its_level(room):
+    """Or the music would come out louder: the final step brings the mix to a fixed loudness."""
+    out = dereverb.clean(room[1])
+    assert abs(20 * np.log10(dereverb._speech_level(out) / dereverb._speech_level(room[1]))) < 0.3 and np.abs(out).max() <= 1
+
+
+def test_late_sound_stays_late(tmp_path, room):
+    """Phones and converters often start the sound a little after the picture."""
+    src, dest = tmp_path / "late.mp4", tmp_path / "late.dry.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=64x64:r=30:d=6", "-itsoffset", "0.25", "-f", "f32le",
+                    "-ar", str(SR), "-ac", "2", "-i", "-", "-t", "6", "-c:v", "libx264", "-c:a", "aac", "-b:a", "256k", str(src)],
+                   input=room[1][:, :5 * SR].T.astype("<f4").tobytes(), check=True)
+    dereverb.clean_file(src, dest)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(dest), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    made = np.frombuffer(raw, "<f4")
+    lag = np.argmax(np.fft.irfft(np.fft.rfft(made, 2 ** 20) * np.fft.rfft(room[0][:5 * SR], 2 ** 20).conj()))
+    assert abs(lag - .25 * SR) <= 50
+
+
 def test_silence_and_short_clips_survive():
     assert not dereverb.clean(np.zeros((2, SR * 2), np.float32)).any()
     assert dereverb.clean(np.ones((1, 500), np.float32) * .1).shape == (1, 500)

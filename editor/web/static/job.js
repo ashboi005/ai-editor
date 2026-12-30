@@ -10,6 +10,16 @@ let pollTimer = null;
 const jobUrl = (path = "") => `/api/jobs/${encodeURIComponent(JOB)}${path}${TL.on ? "?live=1" : ""}`;
 let kept = [];              // kept words sorted by output time (for the playhead highlight)
 let busy = false;           // a request is in flight
+let polling = false;        // this redraw is only the regular refresh, not something the user did
+let editing = false;        // a caption is being typed in the transcript
+
+// The refresh while a video is processed must not take away a box you type in or a list you have open:
+// it leaves everything alone that didn't change.
+function fill(box, html) {
+  if (polling && box.filled === html) return;
+  box.filled = html;
+  box.innerHTML = html;
+}
 
 const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], ["clean", "Removing fillers & retakes"],
                 ["direct", "AI chooses what stays"], ["polish", "Cleaning captions (AI)"], ["plan", "Planning layouts & music"],
@@ -24,7 +34,9 @@ $("#title").textContent = JOB;
 async function load() {
   clearTimeout(pollTimer);
   try {
-    setState(await api(jobUrl()));
+    const s = await api(jobUrl());
+    polling = true;
+    try { setState(s); } finally { polling = false; }
   } catch (e) {
     showBanner(e.message, true);
     pollTimer = setTimeout(load, 4000);
@@ -183,8 +195,8 @@ function renderCheck() {
 }
 
 function renderClips() {
-  if (!S.clips) { $("#clips").innerHTML = '<div class="muted">Processing…</div>'; return; }
-  $("#clips").innerHTML = S.clips.map(c => {
+  if (!S.clips) { fill($("#clips"), '<div class="muted">Processing…</div>'); return; }
+  fill($("#clips"), S.clips.map(c => {
     const frame = c.role === "still" ? "" : `
       <select data-clip="${esc(c.id)}" title="How this clip fits the vertical frame">
         <option value="fill" ${c.frame === "fill" ? "selected" : ""}>Fill (crop)</option>
@@ -196,7 +208,7 @@ function renderClips() {
       <span class="cname" title="${esc(c.name)}"><span class="badge">${esc(c.id)}</span>${esc(c.name)}</span>${frame}
       <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}${c.sync_to ? ` · in sync with ${esc(c.sync_to)} (${c.sync_offset > 0 ? "+" : ""}${c.sync_offset}s)` : ""}</span>
     </div>`;
-  }).join("");
+  }).join(""));
 }
 
 // ---------------------------------------------------------------- people
@@ -298,8 +310,8 @@ function segRow(s) {
 
 function renderSegments() {
   const box = $("#segments");
-  if (!S.segments) { box.innerHTML = ""; return; }
-  box.innerHTML = S.segments.length ? S.segments.map(segRow).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>';
+  if (!S.segments) { fill(box, ""); return; }
+  fill(box, S.segments.length ? S.segments.map(segRow).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>');
 }
 
 function ovCard(o) {
@@ -329,22 +341,22 @@ function ovCard(o) {
 
 function renderOverlays() {
   const box = $("#overlays");
-  if (!S.overlays) { box.innerHTML = ""; return; }
-  if (!S.overlays.length) { box.innerHTML = '<div class="muted">No image cards. Select words to add a logo or photo.</div>'; return; }
-  box.innerHTML = S.overlays.map(ovCard).join("");
+  if (!S.overlays) { fill(box, ""); return; }
+  if (!S.overlays.length) { fill(box, '<div class="muted">No image cards. Select words to add a logo or photo.</div>'); return; }
+  fill(box, S.overlays.map(ovCard).join(""));
 }
 
 function renderMusic() {
   const box = $("#music");
-  if (!S.plan) { box.innerHTML = ""; return; }
+  if (!S.plan) { fill(box, ""); return; }
   const m = S.music || { enabled: false, volume_db: -16 };
   const lib = S.library || [];
   if (!lib.length) {
-    box.innerHTML = '<div class="muted">Music library is empty. Add tracks on the home page, or put them in the <code>music</code> folder on the Predator and refresh.</div>';
+    fill(box, '<div class="muted">Music library is empty. Add tracks on the home page, or put them in the <code>music</code> folder on the Predator and refresh.</div>');
     return;
   }
   const moods = [...new Set(lib.map(t => t.mood))].sort();
-  box.innerHTML = `
+  fill(box, `
     <div class="row">
       <label class="chk"><input type="checkbox" id="mon" ${m.enabled && m.track ? "checked" : ""}> On</label>
       <select id="mtrack" class="grow">${lib.map(t =>
@@ -358,7 +370,7 @@ function renderMusic() {
       <input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="How far the music sits under your voice. -10 is loud, -16 normal, -22 subtle">
       <span id="mvoltxt" class="muted">${m.volume_db} dB</span>
     </div>
-    ${m.track ? `<audio controls preload="none" src="/music/${encodeURIComponent(m.track)}"></audio>` : ""}`;
+    ${m.track ? `<audio controls preload="none" src="/music/${encodeURIComponent(m.track)}"></audio>` : ""}`);
 }
 
 function findUrl(q) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q || ""); }
@@ -368,11 +380,11 @@ function renderReview() {
   const box = $("#review");
   $("#breview").disabled = !S.plan || S.status.state === "archived" || BUSY.has(S.status.state);
   const rv = S.review;
-  if (!rv) { box.innerHTML = '<div class="muted">Not reviewed yet. Runs automatically after processing when an AI key is set.</div>'; return; }
+  if (!rv) { fill(box, '<div class="muted">Not reviewed yet. Runs automatically after processing when an AI key is set.</div>'); return; }
   const stale = S.plan && rv.plan_version !== S.plan.version && !(rv.auto?.applied?.length);
   const open = rv.issues.flatMap((it, i) => it.applied || it.ops.length || it.tried ? [] : [i]);
   const autoN = (rv.auto?.applied || []).length;
-  box.innerHTML = `
+  fill(box, `
     <div class="rvhead"><b class="score s${rv.score >= 8 ? "hi" : rv.score >= 5 ? "mid" : "lo"}">${rv.score}/10</b>
       <span>${esc(rv.summary)}</span></div>
     <div class="muted small">${esc(rv.backend)} · ${esc(rv.at.replace("T", " "))}${autoN ? ` · auto-fixed ${autoN}` : ""}${stale ? " · edit changed since" : ""}
@@ -383,7 +395,7 @@ function renderReview() {
         <span class="grow">${esc(it.problem)}${it.notes?.length ? `<br><span class="muted small">${esc(it.notes.join(" "))}</span>` : ""}</span>
         ${it.applied ? '<span class="muted small">fixed</span>' :
           it.ops.length ? `<button data-rvapply="${i}" title="${esc(it.ops.map(o => o.op).join(", "))}">Apply</button>` : (it.tried ? '<span class="muted small">for you</span> ' : "") + `<button data-rvfix="${i}" title="The AI listens to and looks at this moment again and fixes it, or says why not">${it.tried ? "Try again" : "Fix it"}</button>`}
-      </div>`).join("") : '<div class="muted">No problems found.</div>'}`;
+      </div>`).join("") : '<div class="muted">No problems found.</div>'}`);
 }
 
 function renderSelbar2() {
@@ -393,10 +405,10 @@ function renderSelbar2() {
   const media = (S.clips || []).filter(c => c.role !== "talk");
   const stills = media.filter(c => c.role === "still");
   const keep = $("#laymedia").value;
-  $("#laymedia").innerHTML = media.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("")
-    || '<option value="">(no screenshots or recordings uploaded)</option>';
+  fill($("#laymedia"), media.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("")
+    || '<option value="">(no screenshots or recordings uploaded)</option>');
   if (keep) $("#laymedia").value = keep;
-  $("#ovmedia").innerHTML = stills.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join("");
+  fill($("#ovmedia"), stills.map(c => `<option value="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</option>`).join(""));
   // Without screenshots or recordings only "just me" makes sense: hide the rest.
   const kind = $("#ovkind").value, img = kind === "image";
   $("#lay").closest(".grp").hidden = !media.length;
@@ -414,8 +426,8 @@ function renderSelbar2() {
     const ws = [...sel].map(i => S.words[i]).filter(Boolean), one = vs => vs.length && vs.every(v => v === vs[0]) ? vs[0] || "" : null;
     const who = one(ws.map(w => w.who || "")), show = one(ws.map(w => S.segments.find(s => s.show && s.from_word <= w.id && s.to_word >= w.id)?.show || ""));
     const list = now => people.map(p => `<option value="${esc(p.id)}" ${p.id === now ? "selected" : ""}>${esc(p.name)}</option>`).join("");
-    $("#whosel").innerHTML = (who ? "" : `<option value="" selected>${who === null ? "(several people)" : "(nobody yet)"}</option>`) + list(who) + '<option value="new">Someone else…</option>';
-    $("#showsel").innerHTML = (show === null ? '<option value="" selected>(mixed)</option>' : `<option value="" ${show === "" ? "selected" : ""}>Normal</option>`) + `<option value="all" ${show === "all" ? "selected" : ""}>Everyone (whole picture)</option>` + list(show);
+    fill($("#whosel"), (who ? "" : `<option value="" selected>${who === null ? "(several people)" : "(nobody yet)"}</option>`) + list(who) + '<option value="new">Someone else…</option>');
+    fill($("#showsel"), (show === null ? '<option value="" selected>(mixed)</option>' : `<option value="" ${show === "" ? "selected" : ""}>Normal</option>`) + `<option value="all" ${show === "all" ? "selected" : ""}>Everyone (whole picture)</option>` + list(show));
   }
 }
 
@@ -430,9 +442,9 @@ function renderTranscript() {
     const cur = S.status.stage;
     const stages = S.captions ? CAP_STAGES : STAGES;
     const idx = stages.findIndex(([k]) => k === cur);
-    box.innerHTML = S.status.state === "error" ? `<div class="muted">Processing failed. See the message above.</div>` :
+    fill(box, S.status.state === "error" ? `<div class="muted">Processing failed. See the message above.</div>` :
       `<div class="stages">${stages.map(([k, label], i) =>
-        `<div class="stage ${i < idx ? "done" : i === idx ? "active" : ""}">${i < idx ? "✓" : i === idx ? "●" : "○"} ${label}</div>`).join("")}</div>`;
+        `<div class="stage ${i < idx ? "done" : i === idx ? "active" : ""}">${i < idx ? "✓" : i === idx ? "●" : "○"} ${label}</div>`).join("")}</div>`);
     return;
   }
   const names = Object.fromEntries((S.clips || []).map(c => [c.id, c.name]));
@@ -460,7 +472,7 @@ function renderTranscript() {
     const label = w.display === "" ? w.text : (w.display ?? w.text);
     html += `<span class="${cls.join(" ")}" data-id="${w.id}" title="${esc(w.display === "" ? "caption hidden (audio kept)" : title)}">${esc(label)}</span> `;
   }
-  box.innerHTML = html;
+  if (!editing) fill(box, html);
   kept = S.words.filter(w => at(w) != null).sort((a, b) => at(a) - at(b));
   updateSelbar();
 }
@@ -473,7 +485,8 @@ function updateSelbar() {
   const ready = S.status.state !== "archived";
   $("#bcut").disabled = !ready || !words.length || nCut === words.length;
   $("#brestore").disabled = !ready || !nCut;
-  $("#bedit").disabled = !ready || !words.length;
+  $("#bedit").disabled = !ready || !words.length || remaking();
+  $("#bedit").title = remaking() ? "The captions are being made again. You can edit them in a moment." : "";
   $("#blisten").disabled = !ready || !words.length || words.length > 60 || busy;
   renderSelbar2();
   TL.onSel();
@@ -552,9 +565,11 @@ function restoreSel() {
   if (ids.length) mutate("/words", { restore: ids, label: `Restore ${ids.length} word(s)` });
 }
 
+// "Redo edit" writes all captions anew: one typed before that is done would be lost.
+const remaking = () => S.status.state === "processing" && ["ingest", "transcribe", "clean", "direct", "polish"].includes(S.status.stage);
 function editCaption() {
   const ids = [...sel].sort((a, b) => a - b);
-  if (!ids.length || S.status.state === "archived") return;
+  if (!ids.length || S.status.state === "archived" || remaking()) return;
   if (TL.on) return TL.editText();
   const words = ids.map(id => S.words[id]);
   const first = tbox.querySelector(`.w[data-id="${ids[0]}"]`);
@@ -566,9 +581,10 @@ function editCaption() {
   ids.slice(1).forEach(id => { const el = tbox.querySelector(`.w[data-id="${id}"]`); if (el) el.style.display = "none"; });
   first.replaceChildren(input);
   input.focus(); input.select();
+  editing = true;
   let done = false;
-  const finish = save => {
-    if (done) return; done = true;
+  const finish = async save => {
+    if (done) return; done = true; editing = false;
     if (!save || input.value.trim() === current) { renderTranscript(); return; }
     const parts = input.value.trim().split(/\s+/);
     let display = {};
@@ -578,7 +594,9 @@ function editCaption() {
       showBanner(`Keep the same number of words (${ids.length}), or edit one word at a time.`, true);
       renderTranscript(); return;
     }
-    mutate("/words", { display, label: "Edit caption" });
+    first.textContent = input.value.trim();                  // so the next caption can be opened right away
+    while (busy) await new Promise(r => setTimeout(r, 100));  // another change is still being saved
+    if (!await mutate("/words", { display, label: "Edit caption" })) renderTranscript();
   };
   input.addEventListener("keydown", e => {
     e.stopPropagation();

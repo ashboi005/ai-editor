@@ -11,12 +11,12 @@ import threading
 from urllib.parse import quote
 
 from editor import captions as cap
-from editor import ff, loudness, people, render
+from editor import ff, fonts, loudness, people, render
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
 from editor.job import Job
-from editor.models import Clip, EditPlan, Role, Word
+from editor.models import CAPTION_OUTLINES, Clip, EditPlan, Role, Word
 from editor.pipeline import load_assets
 from editor.timeline import offsets, place_words, total
 
@@ -71,16 +71,17 @@ def build(job: Job) -> dict:
             views.append(row)
     shown = render.shown_cards(job, by_id, plan, load_assets(job), placed, ps, length, W, H)
 
-    on, look = cap.canvas(), plan.look
+    on, look = cap.canvas(look=plan.look), plan.look
+    face = fonts.face(look)
     lines = []
     for g, end in cap.schedule(placed, plan.captions, total(plan.ranges)):
         units = cap._units(g, plan.keep_together) if look.style == "single" else [g]
         for i, u in enumerate(units):
             lines.append({"t": u[0].start, "te": units[i + 1][0].start if i + 1 < len(units) else end,
                           "k": cap.fit(u, look, on) / 100,
-                          "w": [{"x": cap._caption_text(p, c.uppercase).replace("\\\\", "\\"), "t": p.start} for p in u]})
+                          "w": [{"x": cap._caption_text(p, look.caps).replace("\\\\", "\\"), "t": p.start} for p in u]})
     # Font sizes in ASS mean line height; browsers count the letters' box.
-    em = c.font_size * cap.text_size(look, on) * _em(on.font_file, on.font_index)
+    em = c.font_size * cap.text_size(look, on) / fonts.height(on.font_file, on.font_index)
 
     return {
         "version": plan.version, "fps": fps, "length": length, "runs": runs, "blocks": blocks, "segs": segs, "views": views,
@@ -92,19 +93,12 @@ def build(job: Job) -> dict:
         "cards": [{"id": x.ov.id, "t": x.start, "te": x.end, "y": x.y / H, "scale": x.scale / W,
                    "url": url + x.card.relative_to(job.dir).as_posix()} for x in shown],
         "caps": {"style": look.style, "color": look.color, "y": on.y(look) / H, "em": em / W,
-                 "outline": c.outline / W, "big": c.highlight_scale / 100, "lines": lines},
-        "hook": {"text": plan.hook_text, "te": min(c.hook_seconds, length), "em": int(c.font_size * 0.8) * _em(c.font_file, 0) / W}
+                 "outline": c.outline * CAPTION_OUTLINES.get(look.outline, 1.0) / W, "font": f"cap-{face.font}-{face.weight}", "caps": look.caps, "big": c.highlight_scale / 100, "lines": lines},
+        "hook": {"text": plan.hook_text, "te": min(c.hook_seconds, length),
+                 "em": int(c.font_size * 0.8 * on.font_scale) / fonts.height(on.font_file, on.font_index) / W}
         if plan.hook_text else None,
         "music": _music(job, clips, plan, length),
     }
-
-
-def _em(font_file: str, index: int) -> float:
-    from PIL import ImageFont
-    try:
-        return 100 / sum(ImageFont.truetype(font_file, 100, index=index).getmetrics())
-    except OSError:
-        return 0.72
 
 
 def _music(job: Job, clips: list[Clip], plan: EditPlan, length: float) -> dict | None:

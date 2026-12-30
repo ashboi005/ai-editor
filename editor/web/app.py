@@ -23,13 +23,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import camera, cast, edits, export, llm, pool, purge, sessions, subtitles, timeview
+from editor import camera, cast, edits, export, fonts, llm, pool, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
 from editor.config import secret, settings
 from editor.job import Job, jobs_root
-from editor.models import Clip, EditPlan, Role
+from editor.models import CAPTION_OUTLINES, CAPTION_SIZES, Clip, EditPlan, Role
 from editor.pipeline import finish, latest_output, process, process_ready, redo, render_job, write_captions
 from editor.worker import Worker
 
@@ -178,6 +178,10 @@ class LookBody(BaseModel):
     style: str | None = None
     color: str | None = None
     size: str | None = None
+    font: str | None = None         # see fonts.py
+    weight: int | None = None
+    outline: str | None = None
+    caps: bool | None = None
     place: str | None = None        # captions-only videos: "" (usual) | top | middle | bottom
 
 
@@ -393,6 +397,18 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     app.mount("/music", StaticFiles(directory=music_mod.music_dir()), name="music")
 
     # ---- API -----------------------------------------------------------------------
+    @app.get("/api/fonts")
+    def caption_fonts():
+        return {"fonts": fonts.listing(), "sizes": CAPTION_SIZES, "outlines": CAPTION_OUTLINES, "outline": settings().captions.outline}
+
+    @app.get("/fonts/{font}/{weight}")
+    def font_file(font: str, weight: int):
+        """For the page, so that other devices show captions in the same font as the video."""
+        f = fonts.faces(font).get(weight)
+        if not f or f.index or f.file.lower().endswith(".ttc"):      # browsers can't read collections
+            raise HTTPException(404, "No such font")
+        return FileResponse(f.file, headers={"Cache-Control": "max-age=86400"})
+
     @app.get("/api/info")
     def info():
         return {"free_gb": free_gb(), "low_disk_gb": settings().web.low_disk_gb,
@@ -668,7 +684,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     @app.post("/api/jobs/{job_id}/look")
     def post_look(job_id: str, body: LookBody):
-        return edit(get_job(job_id), edits.set_look, style=body.style, color=body.color, size=body.size, place=body.place)
+        return edit(get_job(job_id), edits.set_look, style=body.style, color=body.color, size=body.size, place=body.place,
+                    font=body.font, weight=body.weight, outline=body.outline, caps=body.caps)
 
     @app.post("/api/jobs/{job_id}/pace")
     def post_pace(job_id: str, body: PaceBody):

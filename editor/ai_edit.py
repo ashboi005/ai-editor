@@ -13,13 +13,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, camera, cast, edits, history, llm, people, pool, transcribe
+from editor import agy, camera, cast, edits, fonts, history, llm, people, pool, transcribe
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
 from editor.edits import FRAMES, EditError, _load
 from editor.job import Job
-from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, EditPlan, Role
+from editor.models import CAPTION_OUTLINES, CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, EditPlan, Look, Role
 from editor.pipeline import latest_output, load_assets, plan_from_words
 from editor.timeline import place_words, total
 from editor.zoom import MAX_ZOOM, parse_focus
@@ -62,7 +62,7 @@ Words:
 - restore: bring back removed words. ids = word ids currently CUT.
 - caption: change how ONE word appears in captions. ids = [word id], text = new caption text ("" hides that word's caption, e.g. stray letters of a misheard word). Audio doesn't change.
 - listen: the captions of a line don't match what is said and the right words aren't known from the request ("Riya's captions are all wrong here"). ids = [first, last word id]. Software then listens to that line again and rewrites its captions; never make up the words yourself. Lines you restore are checked this way by themselves.
-- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size>", leave out what shouldn't change. styles: highlight = 1-3 words, the spoken one coloured | plain = 1-3 words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. Example: "single #FFFFFF l".
+- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size> font=<id> weight=<number> outline=<outline> caps=<on|off>", leave out what shouldn't change. styles: highlight = 1-3 words, the spoken one coloured | plain = 1-3 words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: xs | s | m | l | xl. {fonts} Example: "single #FFFFFF l", "font=bebas outline=thick".
 - pace: how much of the pauses between words stays in the whole video. text = relaxed | normal | snappy.
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
@@ -121,7 +121,7 @@ CAPTION_SYSTEM = """You are the caption assistant for a finished video. Only its
 - caption: change how ONE word appears. ids = [word id], text = the new text. To fix a word everywhere, return one op per place it occurs. To change a whole line, change its words one by one; an op may hold several words if the new line is longer, and "cut" hides words it no longer needs.
 - cut: hide the captions of these words (the sound stays). ids = word ids.
 - restore: show hidden captions again. ids = word ids.
-- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size> <place>", leave out what shouldn't change. styles: highlight = a few words, the spoken one coloured | plain = a few words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: s | m | l. place: top | middle | bottom | usual. Example: "single #FFFFFF l bottom".
+- caption_style: how ALL captions look. text = "<style> <#RRGGBB> <size> <place> font=<id> weight=<number> outline=<outline> caps=<on|off>", leave out what shouldn't change. styles: highlight = a few words, the spoken one coloured | plain = a few words that just appear, one colour | single = one big word at a time | pop = words pop in one by one. size: xs | s | m | l | xl. place: top | middle | bottom | usual. {fonts} Example: "single #FFFFFF l bottom".
 - unsupported: anything else (cutting the video, zooms, images, music, changing the language of all captions: that one is the "Captions in" menu on the page). text = short explanation.
 
 Transcript lines are: id<TAB>t=<seconds or HIDDEN><TAB>caption text. "this" or "here" means the selected words if there are any, else what plays at the playhead.
@@ -138,7 +138,7 @@ def _caption_context(job: Job, plan: EditPlan) -> str:
     placed = {p.word.id: p for p in place_words(words, plan.ranges)}
     rows = "\n".join(f"{w.id}\t{'t=' + format(placed[w.id].start, '.1f') if w.id in placed else 'HIDDEN'}\t{w.shown}" for w in words)
     look = plan.look
-    return f"Captions: {look.style} {look.color} {look.size} {look.place or 'usual'}\n\nTranscript:\n{rows}"
+    return f"{_look_line(look)} {look.place or 'usual'}\n\nTranscript:\n{rows}"
 
 
 def _context(job: Job) -> str:
@@ -186,7 +186,7 @@ def _context(job: Job) -> str:
     return (f"Clips:\n{clip_lines}\n\nPeople:\n{folk}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
             f"Music library:\n{library}\n\n"
-            f"Captions: {plan.look.style} {plan.look.color} {plan.look.size}\nPace: {plan.pace}\n"
+            f"{_look_line(plan.look)}\nPace: {plan.pace}\n"
             f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
             f"Transcript:\n{word_lines}")
 
@@ -283,7 +283,28 @@ def _look(text: str) -> dict:
             out["size"] = part.lower()
         elif part.lower() in CAPTION_PLACES or part.lower() == "usual":
             out["place"] = part.lower().replace("usual", "")
+        elif "=" in part:
+            k, v = part.lower().split("=", 1)
+            if k == "font" and fonts.faces(v):
+                out["font"] = v
+            elif k == "weight" and v.isdigit():
+                out["weight"] = max(100, min(900, int(v)))
+            elif k == "outline" and v in CAPTION_OUTLINES:
+                out["outline"] = v
+            elif k == "caps" and v in ("on", "off"):
+                out["caps"] = v == "on"
     return out
+
+
+def _font_list(hindi: bool = False) -> str:
+    listed = ", ".join(f"{f['id']} ({f['name']}: {'/'.join(str(w['weight']) for w in f['weights'])})"
+                       for f in fonts.listing() if f["hindi"] in (("also", "only") if hindi else ("", "also")))
+    return f"Fonts, with the thicknesses each has: {listed}. outline: {' | '.join(CAPTION_OUTLINES)}. caps: ALL CAPITALS or not."
+
+
+def _look_line(look: Look) -> str:
+    return (f"Captions: {look.style} {look.color} {look.size} font={look.font} weight={look.weight} outline={look.outline} "
+            f"caps={'on' if look.caps else 'off'}")
 
 
 def _volume(text: str, current: float) -> float:
@@ -482,6 +503,7 @@ def _ask(job: Job, request: str, schema: dict = SCHEMA, answer: str = "{ops, rep
     c = settings().get("ai_box") or {}
     now = job.load("plan.json", EditPlan)
     system = CAPTION_SYSTEM.replace("{script}", CAPTION_SCRIPT[now.language]) if now.language else SYSTEM
+    system = system.replace("{fonts}", _font_list(now.language == "hindi"))
     system += also
     context = f"{_caption_context(job, now) if now.language else _context(job)}\n\n{request}"
     if c.get("use_agy", True) and agy.exe():

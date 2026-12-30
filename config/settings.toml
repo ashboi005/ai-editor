@@ -80,7 +80,6 @@ words_per_call = 900
 font_name = "Arial Black"
 font_file = "C:/Windows/Fonts/ariblk.ttf"
 font_size = 72
-uppercase = true
 max_words = 3
 max_chars = 16
 # Gap (s) that forces a new caption group.

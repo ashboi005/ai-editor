@@ -13,13 +13,13 @@ from typing import Callable
 
 from rapidfuzz import fuzz
 
-from editor import assets, cuts, history, people, picker, transcribe
+from editor import assets, cuts, fonts, history, people, picker, transcribe
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
-from editor.models import CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Split, Word
+from editor.models import CAPTION_OUTLINES, CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Split, Word
 from editor.pipeline import latest_output, load_assets, looks, plan_from_words, ranges_from_words
 from editor.timeline import place_words, total
 from editor import zoom as zooming
@@ -176,18 +176,26 @@ def edit_plan(job: Job, label: str, fn: Callable[[EditPlan], None]) -> EditPlan:
 
 
 def set_look(job: Job, *, style: str | None = None, color: str | None = None, size: str | None = None,
-             place: str | None = None, label: str = "Caption style") -> EditPlan:
+             place: str | None = None, font: str | None = None, weight: int | None = None, outline: str | None = None,
+             caps: bool | None = None, label: str = "Caption style") -> EditPlan:
     if style is not None and style not in CAPTION_STYLES:
         raise EditError(f"Unknown caption style '{style}' (use {', '.join(CAPTION_STYLES)})")
     if color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
         raise EditError("Caption colour must look like #FFE100.")
     if size is not None and size not in CAPTION_SIZES:
-        raise EditError("Caption size must be s, m or l.")
+        raise EditError(f"Unknown caption size '{size}' (use {', '.join(CAPTION_SIZES)})")
+    if font is not None and not fonts.faces(font):
+        raise EditError(f"The font '{font}' isn't on this PC.")
+    if weight is not None and not 100 <= weight <= 900:
+        raise EditError("Letter thickness goes from 100 to 900.")
+    if outline is not None and outline not in CAPTION_OUTLINES:
+        raise EditError(f"Unknown outline '{outline}' (use {', '.join(CAPTION_OUTLINES)})")
     if place is not None and place not in CAPTION_PLACES:
         raise EditError("Captions can be at the top, middle or bottom, or in the usual place.")
 
     def fn(plan: EditPlan) -> None:
-        new = plan.look.model_copy(update={k: v for k, v in (("style", style), ("color", color), ("size", size)) if v})
+        new = plan.look.model_copy(update={k: v for k, v in (("style", style), ("color", color), ("size", size), ("font", font),
+                                                                 ("weight", weight), ("outline", outline), ("caps", caps)) if v is not None})
         # Yellow marks the spoken word; where all the text gets the colour, white is the sensible start.
         if color is None and style and style != plan.look.style and new.color.upper() in ("#FFE100", "#FFFFFF"):
             new.color = "#FFFFFF" if style in ("plain", "single") else "#FFE100"

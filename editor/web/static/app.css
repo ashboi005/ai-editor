@@ -235,6 +235,11 @@ h3 .hint { font-weight: 400; font-size: 11px; margin-left: 6px; }
 .look small { color: var(--muted); }
 .demo { font: 900 12px "Arial Black", Arial, sans-serif; color: #fff; height: 24px; display: flex; gap: 4px; align-items: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .demo i { font-style: normal; } .demo b { color: var(--c); }
+.capsample { container-type: inline-size; max-width: 340px; margin: 0 auto 8px; padding: 14px 0; border-radius: 10px; background: linear-gradient(120deg, #6d7f94, #c9b79c 55%, #5b6b57); overflow: hidden; }
+.capsample p { margin: 0; text-align: center; white-space: nowrap; line-height: 1.2; color: #fff; -webkit-text-stroke-color: #000; paint-order: stroke fill; text-shadow: .2cqw .2cqw 0 rgba(0, 0, 0, .5); }
+.fonts { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; margin-bottom: 8px; padding: 1px; }
+.fonts button { padding: 6px 10px; font-size: 15px; line-height: 1.3; } .fonts button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.fonts small { margin-left: 6px; color: var(--muted); font: 11px system-ui, sans-serif; }
 .lk-highlight .demo b { transform: scale(1.12); } .lk-plain .demo { color: var(--c); } .lk-single .demo { font-size: 20px; }
 .lk-pop .demo i:last-child { opacity: .15; } .lk-pop .demo b { animation: popin 1.6s infinite; }
 @keyframes popin { 0% { transform: scale(.4); opacity: 0; } 12%, 90% { transform: scale(1.12); opacity: 1; } 100% { opacity: 0; } }

@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from editor import ROOT
+from editor import ROOT, fonts
 from editor.clean import norm
 from editor.job import Job
 from editor.models import EditPlan, Look, Word
@@ -148,8 +148,9 @@ def suggestions() -> list[dict]:
         looks = {pl.look.model_dump_json() for _, pl in last}
         if len(looks) == 1 and last[0][1].look != p.brief.look:
             look = last[0][1].look
+            font = fonts.FONTS[look.font][0] if look.font in fonts.FONTS else look.font
             out.append({"id": f"look:{look.model_dump_json()}", "text": f"Your last {SAME_LAST} videos all ended up with "
-                        f"“{look.style}” captions in {look.color}. Make that the default?", "set": {"look": look.model_dump()}})
+                        f"“{look.style}” captions in {look.color} ({font}, size {look.size.upper()}). Make that the default?", "set": {"look": look.model_dump()}})
         paces = {pl.pace for _, pl in last}
         if len(paces) == 1 and last[0][1].pace != p.brief.pace:
             out.append({"id": f"pace:{last[0][1].pace}", "text": f"Your last {SAME_LAST} videos all ended up "

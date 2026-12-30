@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from editor import fonts
 from editor.config import settings
-from editor.models import CAPTION_PLACES, CAPTION_SIZES, Clip, Look
+from editor.models import CAPTION_OUTLINES, CAPTION_PLACES, CAPTION_SIZES, Clip, Look
 from editor.roman import romanize
 from editor.timeline import Placed
 
@@ -36,14 +37,13 @@ class Canvas:
         return int(self.h * (settings().captions.position_y if look.place == "" else CAPTION_PLACES[look.place]))
 
 
-def canvas(clip: Clip | None = None, language: str | None = None) -> Canvas:
+def canvas(clip: Clip | None = None, language: str | None = None, look: Look | None = None) -> Canvas:
     """Without a clip: the normal vertical edit. With one: that video's own shape, scaled so its
     short side is 1080 and letters are as big as in a normal edit."""
     c, v = settings().captions, settings().video
-    font = {"font_name": c.font_name, "font_file": c.font_file}
-    if language == "hindi":     # the normal font has no Hindi letters
-        font = {"font_name": c.hindi_font_name, "font_file": c.hindi_font_file,
-                "font_index": c.hindi_font_index, "bold": True, "font_scale": c.hindi_font_scale}
+    f = fonts.face(look or Look(), language == "hindi")
+    font = {"font_name": f.name, "font_file": f.file, "font_index": f.index, "bold": f.bold,
+            "font_scale": fonts.scale(f, language == "hindi")}
     if clip is None or not clip.width or not clip.height:
         return Canvas(v.width, v.height, **font, max_words=c.max_words, max_chars=c.max_chars)
     k = 1080 / min(clip.width, clip.height)
@@ -129,7 +129,7 @@ def _text_width(text: str, font_file: str, index: int = 0) -> float:
         f = ImageFont.truetype(font_file, 100, index=index)
     except OSError:
         return 0.55 * len(text)
-    return f.getlength(text) / sum(f.getmetrics())
+    return f.getlength(text) / 100 / fonts.height(font_file, index)
 
 
 def schedule(placed: list[Placed], groups: list[list[int]], total: float) -> list[tuple[list[Placed], float]]:
@@ -153,7 +153,7 @@ def text_size(look: Look, on: Canvas) -> float:
 def fit(ps: list[Placed], look: Look, on: Canvas) -> int:
     """Scale in % that keeps the line inside the frame."""
     c = settings().captions
-    w = _text_width(" ".join(_caption_text(p, c.uppercase) for p in ps), on.font_file, on.font_index) * c.font_size * text_size(look, on)
+    w = _text_width(" ".join(_caption_text(p, look.caps) for p in ps), on.font_file, on.font_index) * c.font_size * text_size(look, on)
     return min(100, int(100 * (on.w - 120) / w)) if w else 100
 
 
@@ -162,7 +162,7 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
               on: Canvas | None = None) -> Path:
     c = settings().captions
     look = look or Look()
-    on = on or canvas()
+    on = on or canvas(look=look)
     W, H = on.w, on.h
     x, y = W // 2, on.y(look)
     size = text_size(look, on)
@@ -181,16 +181,16 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Cap,{on.font_name},{round(c.font_size * size)},{c.primary_colour},{c.highlight_colour},"
-        f"{c.outline_colour},&H80000000,{-1 if on.bold else 0},0,0,0,100,100,0,0,1,{c.outline},{c.shadow},5,60,60,0,1",
+        f"{c.outline_colour},&H80000000,{-1 if on.bold else 0},0,0,0,100,100,0,0,1,{c.outline * CAPTION_OUTLINES.get(look.outline, 1.0):g},{c.shadow},5,60,60,0,1",
         # Hook: white text on a solid box near the top, shown at the start.
-        f"Style: Hook,{c.font_name},{int(c.font_size * 0.8)},&H00FFFFFF,&H00FFFFFF,&H00141414,"
-        f"&H00141414,0,0,0,0,100,100,0,0,3,18,0,8,80,80,{int(H * 0.12)},1",
+        f"Style: Hook,{on.font_name},{int(c.font_size * 0.8 * on.font_scale)},&H00FFFFFF,&H00FFFFFF,&H00141414,"
+        f"&H00141414,{-1 if on.bold else 0},0,0,0,100,100,0,0,3,18,0,8,80,80,{int(H * 0.12)},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if hook and hook.strip():
-        hook_text = _escape(romanize(hook.strip()).upper() if c.uppercase else romanize(hook.strip()))
+        hook_text = _escape(romanize(hook.strip()).upper() if look.caps else romanize(hook.strip()))
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(min(c.hook_seconds, total))},Hook,,0,0,0,,"
                      f"{{\\fad(150,250)}}{hook_text}")
 
@@ -205,18 +205,18 @@ def write_ass(placed: list[Placed], groups: list[list[int]], out: Path, total: f
                 k = fit(u, look, on)
                 say(u[0].start, units[ui + 1][0].start if ui + 1 < len(units) else g_end,
                     f"{{\\c{colour}\\fscx{k * 0.8:.0f}\\fscy{k * 0.8:.0f}\\t(0,90,\\fscx{k}\\fscy{k})}}"
-                    + " ".join(_caption_text(p, c.uppercase) for p in u))
+                    + " ".join(_caption_text(p, look.caps) for p in u))
             continue
         k = fit(g, look, on)
         if look.style == "plain":
             say(g[0].start, g_end, f"{{\\c{colour}\\fscx{k}\\fscy{k}}}"
-                + " ".join(_caption_text(p, c.uppercase) for p in g))
+                + " ".join(_caption_text(p, look.caps) for p in g))
             continue
         big = round(k * c.highlight_scale / 100)
         for wi, p in enumerate(g):
             parts = []
             for wj, q in enumerate(g):
-                text = _caption_text(q, c.uppercase)
+                text = _caption_text(q, look.caps)
                 if wj == wi and look.style == "pop":
                     parts.append(f"{{\\r\\c{colour}\\fscx{k * 0.6:.0f}\\fscy{k * 0.6:.0f}"
                                  f"\\t(0,110,\\fscx{big}\\fscy{big})}}{text}")

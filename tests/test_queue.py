@@ -222,7 +222,7 @@ def test_waiting_render_shows_why(client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pipeline, "place_words", lambda *a: [])
     monkeypatch.setattr(pipeline, "burn", lambda *a: None)
     monkeypatch.setattr(pipeline, "render", lambda *a, **k: job.dir / "x.mp4")
-    for f in ("canvas", "write_ass", "write_srt"):
+    for f in ("write_ass", "write_srt"):
         monkeypatch.setattr(pipeline.cap, f, lambda *a, **k: None)
     job.save("clips.json", [])
     job.save("words.json", [])

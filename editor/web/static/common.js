@@ -56,15 +56,60 @@ const LENGTHS = [["keep", "Keep everything (only cut retakes)"], ["tighten", "Ti
                  ["30", "About 30 seconds"], ["60", "About 1 minute"], ["90", "About 1½ minutes"], ["170", "Under 3 minutes"], ["custom", "Other length…"]];
 const opts = (list, on) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === on ? "selected" : ""}>${esc(l)}</option>`).join("");
 
+// Caption fonts come from the PC that renders, so every device shows the ones the video will have.
+let FONTS = null;
+const fontsReady = fetch("/api/fonts").then(r => r.ok ? r.json() : null).then(f => {
+  if (!f) return;
+  FONTS = f;
+  document.head.append(Object.assign(document.createElement("style"), { textContent: f.fonts.filter(x => x.hindi !== "only").flatMap(x => x.weights.map(w =>
+    `@font-face { font-family: "cap-${x.id}-${w.weight}"; src: url("/fonts/${x.id}/${w.weight}"); font-display: swap; }`)).join("\n") }));
+}).catch(() => {});
+const SIZES = [["xs", "Extra small"], ["s", "Small"], ["m", "Normal"], ["l", "Large"], ["xl", "Extra large"]];
+const OUTLINES = [["none", "None"], ["thin", "Thin"], ["normal", "Normal"], ["thick", "Thick"]];
+const fontCss = (id, w) => `font-family:'cap-${id}-${w}','${id === "nirmala" ? "Nirmala UI" : id === "mangal" ? "Mangal" : "Arial Black"}',Arial,sans-serif;font-weight:${["nirmala", "mangal"].includes(id) ? w : 400}`;
+// The font and thickness the video will really have for this look.
+function faceOf(look, hindi) {
+  const list = FONTS.fonts.filter(f => hindi ? f.hindi : f.hindi !== "only");
+  const font = list.find(f => f.id === (look.font || "arial")) || list.find(f => f.id === (hindi ? "nirmala" : "arial")) || list[0];
+  const want = look.weight || 900, off = w => Math.abs(w.weight - want);
+  return { list, font, face: font.weights.reduce((a, b) => off(b) <= off(a) ? b : a) };
+}
+function captionSample(look, hindi, face, css) {
+  const caps = look.caps !== false, single = look.style === "single", all = single || look.style === "plain";
+  const size = (hindi ? face.hindi_em : face.em) * FONTS.sizes[look.size] * (single ? 1.6 : 1) / 1080 * 100;
+  const words = hindi ? ["यह", "नया", "phone"] : ["Yeh", "naya", "phone"], on = 1;
+  return `<div class="capsample" title="As big as on the video, if this were its width"><p style="${css};font-size:${size.toFixed(2)}cqw;-webkit-text-stroke-width:${(FONTS.outline * FONTS.outlines[look.outline || "normal"] / 1080 * 200).toFixed(2)}cqw">${
+    words.map((w, i) => single && i !== on ? "" : `<span style="${all || i === on ? `color:${esc(look.color)};` : ""}${!all && i === on ? "font-size:1.12em" : ""}">${esc(caps ? w.toUpperCase() : w)}</span>`).filter(Boolean).join(" ")}</p></div>`;
+}
+// Draws a picker again without losing the place in the list of fonts.
+function drawLook(el, ...args) {
+  const at = el.querySelector(".fonts")?.scrollTop || 0;
+  el.innerHTML = lookPicker(...args);
+  const list = el.querySelector(".fonts"); if (list) list.scrollTop = at;
+}
+// What a changed field of a picker sets.
+const lookValue = el => el.dataset.f === "color" ? el.value.toUpperCase() : el.dataset.f === "weight" ? +el.value : el.dataset.f === "caps" ? el.checked : el.value;
+const LOOK_FIELDS = ["color", "size", "place", "weight", "outline", "caps"];
+
 const PLACES = [["", "Usual place"], ["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]];
-function lookPicker(look, places = false) {
+function lookPicker(look, places = false, hindi = false) {
+  const has = FONTS && faceOf(look, hindi), css = has ? fontCss(has.font.id, has.face.weight) : "", caps = look.caps !== false;
+  const demo = t => caps ? t.toUpperCase() : t;
   return `<div class="looks" role="radiogroup" aria-label="Caption style">${CAPTION_LOOKS.map(([v, l, d]) => `
       <button type="button" class="look lk-${v} ${v === look.style ? "on" : ""}" data-look="${v}" role="radio" aria-checked="${v === look.style}" title="${d}">
-        <span class="demo" style="--c:${esc(look.color)}">${v === "single" ? "<b>HAI</b>" : "<i>YEH</i> <b>NAYA</b> <i>HAI</i>"}</span><small>${l}</small></button>`).join("")}
+        <span class="demo" style="--c:${esc(look.color)};${css}">${v === "single" ? `<b>${demo("Hai")}</b>` : `<i>${demo("Yeh")}</i> <b>${demo("naya")}</b> <i>${demo("hai")}</i>`}</span><small>${l}</small></button>`).join("")}
     </div>
+    ${has ? `${captionSample(look, hindi, has.face, css)}
+    <div class="fonts" role="radiogroup" aria-label="Caption font">${has.list.map(f => { const w = faceOf({ ...look, font: f.id }, hindi).face.weight; return `
+      <button type="button" role="radio" data-font="${f.id}" aria-checked="${f === has.font}" class="${f === has.font ? "on" : ""}" style="${fontCss(f.id, w)}">${esc(f.name)}${
+        f.id === (hindi ? "nirmala" : "arial") ? "<small>default</small>" : ""}</button>`; }).join("")}</div>` : ""}
     <div class="row wrap">
+      ${has ? `<label class="chk">Thickness <select data-f="weight" ${has.font.weights.length < 2 ? 'disabled title="This font has only one thickness"' : ""}>${
+        has.font.weights.map(w => `<option value="${w.weight}" ${w === has.face ? "selected" : ""}>${esc(w.name)}</option>`).join("")}</select></label>` : ""}
       <label class="chk">Colour <input type="color" data-f="color" value="${esc(look.color)}" title="The spoken word, or all the text for One word and Plain"></label>
-      <label class="chk">Size <select data-f="size">${opts([["s", "Small"], ["m", "Normal"], ["l", "Large"]], look.size)}</select></label>
+      <label class="chk">Size <select data-f="size">${opts(has ? SIZES : SIZES.slice(1, 4), look.size)}</select></label>
+      ${has ? `<label class="chk">Outline <select data-f="outline" title="The black edge around the letters">${opts(OUTLINES, look.outline || "normal")}</select></label>
+      <label class="chk"><input type="checkbox" data-f="caps" ${caps ? "checked" : ""}> ALL CAPS</label>` : ""}
       ${places ? `<label class="chk">Position <select data-f="place" title="Usual: lower third on vertical videos, near the bottom on wide ones">${opts(PLACES, look.place || "")}</select></label>` : ""}
     </div>`;
 }
@@ -98,15 +143,16 @@ function briefForm(box, prefs, start, inClips = false) {
   }
   const f = name => box.querySelector(`[data-f="${name}"]`);
   box.onclick = e => {
-    const k = e.target.closest("[data-look]"); if (!k) return;
-    look = { style: k.dataset.look, color: lookColor(k.dataset.look, f("color").value), size: f("size").value };
-    box.querySelector("[data-looks]").innerHTML = lookPicker(look);
+    const k = e.target.closest("[data-look]"), t = e.target.closest("[data-font]"); if (!k && !t) return;
+    look = k ? { ...look, style: k.dataset.look, color: lookColor(k.dataset.look, look.color) } : { ...look, font: t.dataset.font };
+    drawLook(box.querySelector("[data-looks]"), look);
   };
   box.onchange = e => {
     if (e.target.dataset.f === "length") box.querySelector("[data-custom]").hidden = e.target.value !== "custom";
-    if (e.target.dataset.f === "color") { look.color = e.target.value; box.querySelectorAll(".demo").forEach(d => d.style.setProperty("--c", look.color)); }
+    if (LOOK_FIELDS.includes(e.target.dataset.f)) { look = { ...look, [e.target.dataset.f]: lookValue(e.target) }; drawLook(box.querySelector("[data-looks]"), look); }
   };
   draw(start);
+  fontsReady.then(() => drawLook(box.querySelector("[data-looks]"), look));
   return {
     set: draw,
     value() {
@@ -114,7 +160,7 @@ function briefForm(box, prefs, start, inClips = false) {
       return { length: ["keep", "tighten"].includes(len) ? len : "target", target_s: Math.max(10, Math.min(1800, Math.round(target))),
                pace: f("pace").value, zooms: f("zooms").value, images: f("images").value, camera: f("camera").value, music: f("music").value, music_db: +f("music_db").value,
                prompt: f("prompt").value.trim(), check_cut: f("check_cut").checked,
-               look: { style: look.style, color: f("color").value.toUpperCase(), size: f("size").value } };
+               look: { ...look, color: look.color.toUpperCase() } };
     },
   };
 }
@@ -132,17 +178,19 @@ function captionsForm(box, start) {
     <textarea data-f="prompt" rows="2" maxlength="2000" placeholder='Names or words to get right (optional), e.g. "it is about Dune 3; names: Pattinson, Chani, Villeneuve"'>${esc(start.prompt || "")}</textarea>`;
   const f = name => box.querySelector(`[data-f="${name}"]`);
   const draw = () => {
-    box.querySelector("[data-looks]").innerHTML = lookPicker(look, true);
+    drawLook(box.querySelector("[data-looks]"), look, true, lang === "hindi");
     box.querySelectorAll("[data-lang]").forEach(b => { b.classList.toggle("on", b.dataset.lang === lang); b.setAttribute("aria-checked", b.dataset.lang === lang); });
   };
   box.onclick = e => {
-    const l = e.target.closest("[data-lang]"), k = e.target.closest("[data-look]");
+    const l = e.target.closest("[data-lang]"), k = e.target.closest("[data-look]"), t = e.target.closest("[data-font]");
     if (l) lang = l.dataset.lang;
     if (k) look = { ...look, style: k.dataset.look, color: lookColor(k.dataset.look, look.color) };
-    if (l || k) draw();
+    if (t) look = { ...look, font: t.dataset.font };
+    if (l || k || t) draw();
   };
-  box.onchange = e => { const n = e.target.dataset.f; if (["color", "size", "place"].includes(n)) { look[n] = e.target.value; if (n === "color") draw(); } };
+  box.onchange = e => { const n = e.target.dataset.f; if (LOOK_FIELDS.includes(n)) { look = { ...look, [n]: lookValue(e.target) }; draw(); } };
   draw();
+  fontsReady.then(draw);
   return { value: () => ({ language: lang, look: { ...look, color: look.color.toUpperCase() }, prompt: f("prompt").value.trim() }) };
 }
 

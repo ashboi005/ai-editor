@@ -116,7 +116,8 @@ LAYOUTS = ("face", "cutaway", "split", "bubble")
 
 ZOOM_STYLES = ("smooth", "impact", "slow_in", "slow_out", "cut")
 CAPTION_STYLES = ("highlight", "plain", "single", "pop")
-CAPTION_SIZES = {"s": 0.8, "m": 1.0, "l": 1.25}
+CAPTION_SIZES = {"xs": 0.65, "s": 0.8, "m": 1.0, "l": 1.25, "xl": 1.5}
+CAPTION_OUTLINES = {"none": 0.0, "thin": 0.5, "normal": 1.0, "thick": 1.6}   # times the outline in the settings
 PACES = ("relaxed", "normal", "snappy")
 # Where captions sit in a finished video (captions-only mode): middle of the text, from the top.
 # "" = the usual place: lower third on vertical videos, near the bottom on wide ones.
@@ -130,7 +131,11 @@ class Look(BaseModel):
     # single: one big word at a time | pop: words pop in one by one as they're spoken
     style: str = "highlight"
     color: str = "#FFE100"       # the spoken word; for plain and single, all the text
-    size: str = "m"              # s | m | l
+    size: str = "m"              # see CAPTION_SIZES
+    font: str = "arial"          # see fonts.py; captions in Hindi script use one that has its letters
+    weight: int = 900            # thickness, 300 (thin) to 900; the nearest one the font has is used
+    outline: str = "normal"      # see CAPTION_OUTLINES
+    caps: bool = True            # ALL CAPITALS
     place: str = ""              # see CAPTION_PLACES; only used by captions-only videos
 
 

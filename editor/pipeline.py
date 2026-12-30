@@ -17,7 +17,7 @@ from editor.clean import clean, kept_ranges
 from editor.config import settings
 from editor.ingest import ingest
 from editor.job import Job
-from editor.models import Asset, Clip, EditPlan, Range, Role, Transcript, Word
+from editor.models import Asset, Clip, EditPlan, Look, Range, Role, Transcript, Word
 from editor.render import burn, render, snap
 from editor.roman import romanize_words
 from editor.timeline import place_words, total
@@ -81,6 +81,7 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
     # Fields that came later are left out while unused, or every older preview would count as outdated.
     # Who says a word only shows if the picture follows them: that is what the views say.
     unused = {"segments": {i: {"auto"} | ({"show"} if s.show is None else set()) for i, s in enumerate(plan.segments)}}
+    unused["look"] = {k for k in ("font", "weight", "outline", "caps") if getattr(plan.look, k) == Look.model_fields[k].default}
     shown = {s.media for s in plan.segments}        # the image box holds more than the video shows
     parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),
              *(c.model_dump_json(exclude={"pool", "about", "key"}) for c in clips if not c.pool or c.id in shown), *(w.model_dump_json(exclude={"who"}) for w in words)]
@@ -96,7 +97,7 @@ def write_captions(job: Job, *, styled: bool = True) -> Path:
     plan = job.load("plan.json", EditPlan)
     placed = place_words(words, plan.ranges)
     if styled:
-        on = cap.canvas(clips[0], plan.language) if plan.language else cap.canvas()
+        on = cap.canvas(clips[0], plan.language, plan.look) if plan.language else cap.canvas(look=plan.look)
         cap.write_ass(placed, plan.captions, job.file("captions.ass"), total(plan.ranges), hook=plan.hook_text,
                       look=plan.look, keep=plan.keep_together, on=on)
     return cap.write_srt(placed, plan.captions, job.file("captions.srt"))
@@ -110,7 +111,7 @@ def render_job(job: Job, quality: str = "preview") -> Path:
         assets = load_assets(job)
         if not plan.ranges:
             raise ValueError("Everything is cut - restore some words before rendering.")
-        on = cap.canvas(clips[0], plan.language) if plan.language else cap.canvas()
+        on = cap.canvas(clips[0], plan.language, plan.look) if plan.language else cap.canvas(look=plan.look)
         write_captions(job)
     # A new file per version: the browser never sees a half-written file, and Windows
     # never has to overwrite a file the web server may be streaming.
@@ -126,7 +127,7 @@ def render_job(job: Job, quality: str = "preview") -> Path:
             out = burn(job, clips[0], quality, name, on.font_file)
         else:
             out = render(job, clips, plan, words, quality, out_name=name, assets=assets,
-                         music=music.resolve(plan.music))
+                         music=music.resolve(plan.music), font_file=on.font_file)
     if quality == "preview":        # edits wait for the user's OK, so the page must know what it is playing
         job.save("preview.json", seen)
     job.set_status("ready", message=f"{quality} rendered",

@@ -393,11 +393,12 @@ def burn(job: Job, clip: Clip, quality: str, out_name: str, font_file: str) -> P
 
 def render(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], quality: str = "preview",
            captions_file: str | None = "captions.ass", out_name: str | None = None,
-           assets: dict[str, Asset] | None = None, music: tuple[Path, float] | None = None) -> Path:
+           assets: dict[str, Asset] | None = None, music: tuple[Path, float] | None = None,
+           font_file: str | None = None) -> Path:
     v = settings().video
     W, H = (v.preview_width, v.preview_height) if quality == "preview" else (v.width, v.height)
 
-    _fonts(job, settings().captions.font_file)
+    _fonts(job, font_file or settings().captions.font_file)
 
     g = build_graph(job, clips, plan, words, W, H, v.fps, captions_file, assets, music)
     graph_file = job.file(f"graph_{quality}.txt")

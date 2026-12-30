@@ -211,7 +211,8 @@ const TL = (() => {
     function setup() {       // new data: rebuild what doesn't change from frame to frame
       capKey = "";
       const c = D.caps, layer = $("#lcards");
-      $("#lcap").style.cssText = `top:${c.y * 100}%;-webkit-text-stroke-width:${c.outline * 200}cqw`;
+      $("#lcap").style.cssText = `top:${c.y * 100}%;-webkit-text-stroke-width:${c.outline * 200}cqw${c.font ? `;font-family:"${c.font}","Arial Black",Arial,sans-serif` : ""}`;
+      $("#lhook").style.fontFamily = c.font ? `"${c.font}","Arial Black",Arial,sans-serif` : ""; $("#lhook").style.textTransform = c.caps === false ? "none" : "";
       $("#lhook").textContent = D.hook?.text || "";
       $("#lhook").style.fontSize = (D.hook?.em || 0) * 100 + "cqw";
       const old = cardEls; cardEls = {};

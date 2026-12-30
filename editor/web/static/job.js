@@ -180,10 +180,10 @@ function render() {
 
 let lookShown = "";
 function renderLook() {
-  const key = JSON.stringify([S.plan?.look, S.plan?.hook_options]);
+  const key = JSON.stringify([S.plan?.look, S.plan?.hook_options, S.plan?.language, !!FONTS]);
   if (!S.plan || key === lookShown) return;   // don't rebuild under the user's cursor
   lookShown = key;
-  $("#look").innerHTML = lookPicker(S.plan.look, !!S.captions);
+  drawLook($("#look"), S.plan.look, !!S.captions, S.plan.language === "hindi");
   $("#pace").value = S.plan.pace;
   $("#hooks").innerHTML = (S.plan.hook_options || []).map(h => `<button data-hook="${esc(h)}">${esc(h)}</button>`).join("");
 }
@@ -842,8 +842,9 @@ $("#redoyes").onclick = () => { $("#redobox").close(); mutate("/redo", { brief: 
 $("#bfinish").onclick = () => mutate("/finish");
 $("#hooks").onclick = e => { const h = e.target.dataset.hook; if (h) mutate("/hook", { text: h }); };
 $("#pace").onchange = e => mutate("/pace", { pace: e.target.value });
-$("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); });
-$("#look").addEventListener("change", e => { const f = e.target.dataset.f; if (f) mutate("/look", { [f]: f === "color" ? e.target.value.toUpperCase() : e.target.value }); });
+$("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); const t = e.target.closest("[data-font]"); if (t) mutate("/look", { font: t.dataset.font }); });
+fontsReady.then(() => { if (S) renderLook(); });
+$("#look").addEventListener("change", e => { const f = e.target.dataset.f; if (f) mutate("/look", { [f]: lookValue(e.target) }); });
 $("#capagain").onclick = () => captionsAgain();
 $("#bexport").onclick = () => mutate("/export");
 document.addEventListener("click", e => {

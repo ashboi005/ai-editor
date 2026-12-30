@@ -55,7 +55,7 @@ Without Tailscale the editor is only reachable on the PC itself. With it, it bin
 - **Just add captions:** upload a finished video and get the same video back with captions. See [Captions only](#captions-only).
 - **How should it be edited?** The brief the AI follows:
   - a free prompt, length, pace, zooms, pop-up images, music and its level
-  - caption style (highlight, pop-in, one word, plain), colour and size
+  - caption style (highlight, pop-in, one word, plain), font, thickness, size, outline, capitals and colour, with a sample of how it will look
   - "Let me check the cut": stops after the cut, so you can fix it before images, zooms and music are added
   - **Save as preset** / **Make default** keep your choices
 - **Suggestions** appear when you make the same change in 3 videos, or correct the same name in 2. They only apply if you accept.
@@ -114,7 +114,7 @@ In translated lines the words share the line's time, so the highlighted word is 
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
 - **Zoom on anything:** select words and write what to zoom on ("the red car"), or press **Draw a box** and drag around it. The zoom goes to one spot, it doesn't follow something that moves.
-- **Captions & pace:** change the style, colour, size or pace at any time.
+- **Captions & pace:** change the style, font, thickness, size, outline, colour or pace at any time, or tell the AI box ("captions in Impact, thicker outline").
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
 - **AI review:** score, notes, one-click fixes; it can cut leftover takes, move an image to the take you keep, and search for up to 3 new images by itself, "Review edit" to run again.
@@ -192,7 +192,7 @@ Without keys: `uv run python -m editor run samples/talk1_portrait.mp4 --fixture 
 Every threshold lives in `config/settings.toml`:
 - cleanup: gap tightening per pace, retake similarity
 - AI director and caption models (`[director]`, `[caption_ai]`, `[captions_only]`)
-- captions: font, size, colours
+- captions: the default font, base size, colours (the fonts to choose from are listed in `editor/fonts.py`; ones that aren't on this PC are left out)
 - image search: per-overlay count, minimum size
 - AI review: backends, models, which fixes auto-apply
 - other: sync score, purge age, encoder quality

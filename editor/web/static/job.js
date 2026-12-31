@@ -307,7 +307,7 @@ function segRow(s) {
   const who = s.show ? `<span class="badge" title="The picture is cropped to them during these words">shows ${esc(personName(s.show))}</span>` : "";
   return `
     <div class="item">
-      <span class="badge l-${s.layout}">${esc(s.id)}</span>
+      <span class="badge l-${s.layout}">${esc(s.layout !== "face" && s.media || s.id)}</span>
       <a href="#" data-jump="${s.from_word}" class="grow">“${esc(wordsText(s.from_word, s.to_word))}”</a>
       ${who}
       ${s.layout === "face" ? (s.zoom > 1 ? zoomSelect(s) : "") : `
@@ -354,6 +354,16 @@ function ovCard(o) {
     </div>`;
 }
 
+// Where one of your own images or videos is shown: its mark in the transcript, and when.
+function placesOf(img) {
+  const live = (a, b) => S.words?.find(w => w.id >= a && w.id <= b && !w.cut && w.t != null);
+  const places = (S.segments || []).filter(s => s.media === img.id).map(s => ({ type: "seg", id: s.id, mark: img.id, w: live(s.from_word, s.to_word) }));
+  for (const o of S.overlays || []) {
+    const shown = o.candidates.find(a => a.id === o.asset);
+    if (shown?.source === "user" && shown.url.split("?")[0] === img.url) places.push({ type: "card", id: o.id, mark: o.id, w: live(o.at_word, o.until_word) });
+  }
+  return places.filter(p => p.w).sort((a, b) => a.w.t - b.w.t);
+}
 // The image box: everything the user picked for this video, uploaded in one go.
 function renderPool() {
   const box = $("#pool"), p = S.pool && { converting: [], failed: [], ...S.pool }, st = S.status.state, gone = st === "archived";
@@ -365,7 +375,7 @@ function renderPool() {
     <div class="pool">${p.images.map(i => `
       <figure class="${i.used ? "used" : ""}" data-pool="${esc(i.id)}" title="${esc(i.name + (i.about ? "\n" + i.about : ""))}">
         <img src="${esc(i.thumb || i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">${i.video ? `<i>${icon("play")}${fmtTime(i.duration)}</i>` : ""}
-        ${i.used ? "<b>in video</b>" : ""}<button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">${icon("x")}</button>
+        <b>${placesOf(i).map(p => `<button data-place="${p.type}:${esc(p.id)}:${p.w.id}" title="Go there">${esc(p.mark)}<span>${fmtTime(p.w.t)}</span></button>`).join("") || esc(i.id) + (i.used && S.words ? " on cut words" : "")}</b><button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">${icon("x")}</button>
       </figure>`).join("")}</div>
     ${p.failed.map(f => `<div class="warn small">${esc(f)}</div>`).join("")}
     <div class="muted small">${p.converting.length ? `Preparing ${esc(p.converting.join(", "))}…` : p.looking ? "The AI is looking at what they show…" : !p.images.length ? "" : ready ? "Select words and click one to put it there, tell the AI box (“play the gameplay clip from … up to …”), or let the AI do it:" :
@@ -394,6 +404,15 @@ $("#p-pool").addEventListener("drop", e => addToPool(e.dataTransfer.files));
 $("#pool").addEventListener("click", e => {
   const id = e.target.closest("[data-pool]")?.dataset.pool;
   const go = e.target.closest("[data-poolgo]");
+  const place = e.target.closest("[data-place]")?.dataset.place.split(":");
+  if (place) {
+    if (TL.on) { TL.reveal(place[0], place[1]); return; }
+    jumpTo(+place[2]);
+    const el = tbox.querySelector(`.w[data-id="${place[2]}"]`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    el?.animate([{ background: "#ffc83d", color: "#211800" }, {}], { duration: 1400 });
+    return;
+  }
   if (go) {
     if (busy) return;
     go.disabled = true; go.textContent = "Placing them… (about a minute)";
@@ -534,7 +553,7 @@ function renderTranscript() {
   const segOf = {}, ovOf = {};
   (S.segments || []).forEach(s => { for (let i = s.from_word; i <= s.to_word; i++) segOf[i] = s; });
   (S.overlays || []).forEach(o => { for (let i = o.at_word; i <= o.until_word; i++) ovOf[i] = o; });
-  let html = "", lastClip = null, lastWho = null;
+  let html = "", lastClip = null, lastWho = null, lastSeg = null;
   const runs = folding && !S.captions ? foldable() : new Map();
   $("#hidecut").checked = folding;
   const turns = (S.people?.list || []).filter(p => p.words).length > 1;
@@ -557,6 +576,11 @@ function renderTranscript() {
     if (segOf[w.id]) cls.push("seg", "l-" + segOf[w.id].layout);
     if (ovOf[w.id]) cls.push("ovw");
     if (ovOf[w.id] && ovOf[w.id].at_word === w.id) html += `<span class="ovtag" title="image card ${esc(ovOf[w.id].id)}">${esc(ovOf[w.id].id)}</span>`;
+    const shows = segOf[w.id];
+    if (shows?.media && shows !== lastSeg && !w.cut) {
+      lastSeg = shows;
+      html += `<span class="ovtag l-${shows.layout}" title="${esc(`${LAYOUT_NAMES[shows.layout]}: ${clipName(shows.media)}`)}">${esc(shows.media)}</span>`;
+    }
     const title = w.cut ? (w.why ? `AI cut this: ${w.why}` : `${S.captions ? "no caption" : "cut"}: ${w.reason || "manual"}`) + (w.display ? ` · caption: ${w.display}` : "")
                         : (w.display && w.display !== w.text ? `heard: ${w.text}` : `${fmtTime(w.t)}`);
     if (w.display === "") cls.push("nocap");

@@ -356,7 +356,15 @@ const TL = (() => {
     for (let s = 0; s <= D.length; s += gap) ticks += `<span style="left:${s * px}px">${gap < 1 ? s.toFixed(1) : fmtTime(s)}</span>`;
     $("#lruler").innerHTML = ticks;
     const H = '<i class="h l" data-edge="l"></i><i class="h r" data-edge="r"></i>';
-    $("#lzoom").innerHTML = D.segs.map(s => {
+    const filmed = D.segs.filter(s => s.layout !== "face" && D.clips[s.media]);      // your images and b-roll have a row of their own
+    $("#tl").classList.toggle("nomed", !filmed.length);
+    $("#lmed").innerHTML = filmed.map(s => {
+      const c = D.clips[s.media], file = (S.clips.find(x => x.id === s.media)?.name || s.media).replace(/\.\w{2,4}$/, "");
+      const how = { cutaway: "Full screen", split: "Split", bubble: "With your face" }[s.layout];
+      return `<div class="ti med l-${s.layout} ${c.role === "still" ? "" : "film"}" data-seg="${esc(s.id)}" style="${at(s.t, s.te)}" title="${esc(`${how}: ${file}`)}">
+        ${c.role === "still" ? `<img src="${esc(c.url)}" alt="" draggable="false">` : "<canvas></canvas>"}<b>${esc(s.media)} ${how}<small>${esc(file)}</small></b>${H}</div>`;
+    }).join("");
+    $("#lzoom").innerHTML = D.segs.filter(s => !filmed.includes(s)).map(s => {
       const src = S.segments.find(x => x.id === s.id), name = (s.layout === "face" ? "" : LAYOUT_NAMES[s.layout] + " ") + (src.show ? `shows ${personName(src.show)} ` : "");
       return `<div class="ti l-${s.layout}" data-seg="${esc(s.id)}" style="${at(s.t, s.te)}" title="${esc(name + (s.zoom ? `zoom ×${s.zoom.z.toFixed(2)}, ${ZOOM_NAMES[s.zoom.style]}` : ""))}">
         ${s.zoom ? curve(s.zoom, (s.te - s.t) * px) : ""}<b>${esc(name)}${s.zoom ? "×" + src.zoom.toFixed(2) : ""}</b>${H}</div>`;
@@ -402,7 +410,21 @@ const TL = (() => {
       }
     }
   }
-  const films = () => inner.querySelectorAll(".tb").forEach(el => film(el, D.blocks[+el.dataset.b]));
+  const films = () => {
+    inner.querySelectorAll(".tb").forEach(el => film(el, D.blocks[+el.dataset.b]));
+    inner.querySelectorAll(".med.film").forEach(el => broll(el, D.segs.find(s => s.id === el.dataset.seg)));
+  };
+  function broll(el, s) {       // the b-roll itself, from the moment it starts at
+    const m = media[s.media], c = el.querySelector("canvas"), w = Math.max(2, (s.te - s.t) * px), h = 40, k = Math.min(devicePixelRatio || 1, 6000 / w);
+    c.width = Math.round(w * k); c.height = Math.round(h * k); c.style.width = w + "px";
+    if (!m?.img?.complete || !m.img.naturalWidth) return;
+    const g = c.getContext("2d"), tw = m.tw * h / m.th, len = D.clips[s.media].duration, from = s.sync != null ? P.srcOf(s.t).s + s.sync : s.media_start || 0;
+    g.scale(c.width / w, k);
+    for (let x = 0; x < w; x += tw) {
+      const n = Math.floor(clamp((from + (x + Math.min(tw, w - x) / 2) / px) % len, 0, len) / m.every);
+      g.drawImage(m.img, (n % m.cols) * m.tw, Math.floor(n / m.cols) * m.th, m.tw, m.th, x, 0, tw, h);
+    }
+  }
   function marks() {
     const pk = pick, b = pk?.type === "block" ? blockBy(pk) : null;
     inner.querySelectorAll(".ti, .gap").forEach(el => {
@@ -462,7 +484,7 @@ const TL = (() => {
       <ul class="tips muted"><li>Drag the <b>edge of a piece</b> to cut more or bring back what was cut.</li>
       <li>Click <b>✂</b> to hear what was cut there and bring it back.</li>
       <li>Click a <b>caption</b> to fix it, or to add a zoom or image on those words.</li>
-      <li>Drag <b>zooms and images</b> to move them, and their edges to make them longer.</li>
+      <li>Drag <b>zooms, b-roll and images</b> to move them, and their edges to make them longer.</li>
       <li>Drop or paste an image to add it.</li></ul>`;
     else if (p.type === "block") {
       const b = blockBy(p); tools = true;
@@ -755,5 +777,11 @@ const TL = (() => {
   if (want) show(true, true);
   tab("item");
 
-  return { update, onSel, editText, show, drawZoom, drawPlace, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
+  function reveal(type, id) {       // go to one zoom, b-roll or pop-up and choose it
+    const it = D && (type === "seg" ? D.segs : D.cards).find(x => x.id === id), src = (type === "seg" ? S.segments : S.overlays).find(x => x.id === id);
+    if (!it || !src) return;
+    P.pause(); P.seek(it.t + Math.min(0.6, (it.te - it.t) / 2)); follow();
+    choose({ type, id }, type === "seg" ? spanWords(src.from_word, src.to_word) : spanWords(src.at_word, src.until_word));
+  }
+  return { update, onSel, reveal, editText, show, drawZoom, drawPlace, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
 })();

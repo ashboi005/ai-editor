@@ -107,7 +107,7 @@ In translated lines the words share the line's time, so the highlighted word is 
   - show a screenshot or recording full-screen, split, or with a face bubble
   - zoom: impact (fast punch-in), slow push in / pull out, or instant; Remove zoom takes it away
   - add a logo, a web photo, one of your screenshots, or an image from your computer
-- **Your images & b-roll (the box):** upload many images and videos at once, before, during or after processing. Images added before the image step are used in it. Later, click **Let AI place them**, ask the AI box ("change the Netflix photo to mine"), or select words and click an image. The ones in the video are marked. The AI goes by what it sees in them and by their file names.
+- **Your images & b-roll (the box):** upload many images and videos at once, before, during or after processing. Images added before the image step are used in it. Later, click **Let AI place them**, ask the AI box ("change the Netflix photo to mine"), or select words and click an image. Every image has a number (i4, v1). The box shows the time it appears at (click it to go there), and the same number stands in the transcript and on the timeline. The AI goes by what it sees in them and by their file names.
 - **B-roll from … up to …:** tell the AI box which video goes where: "play the gameplay clip from 'Streamer xQc' until 'weekly limit'", "boss fight wala part 0:12 se 0:20 tak". It covers exactly those words, starts at the moment you ask for, and plays without its own sound. A video shorter than the words starts over. By hand: select words and click the video; under **Layouts** you can change where in it it begins.
 - **Articles, charts and web pages** are shown full screen, never as small cards, and zoomed in as far as the text still fits. **⤢ Larger** does that with any card; or tell the AI box "make the articles larger".
 - **Images from the web:** **Find ↗** opens Google Images for the line. Copy an image, select words and press **Ctrl+V**. You can also drop a file on the transcript or on a card.
@@ -149,7 +149,8 @@ Press **Timeline** at the top of a video to edit on tracks instead of in the tab
 - **Uncut:** drag the edge of a piece. Outwards brings back what was cut, inwards cuts more, to the frame. Words, captions, zooms and images follow. Edges catch next to words; hold Shift to stop anywhere.
 - **✂ marks** show where something was cut. Click one to read it, hear it or bring it all back.
 - **Captions** are there line by line: click one to fix the text, or to add a zoom, image or layout on those words (Shift+click for several).
-- **Zooms, layouts and images** can be dragged, stretched and removed. The shape on a zoom shows how it moves.
+- **B-roll, split** is the row with everything that fills the screen or half of it: your images and videos, with their picture and name. **Pop-ups** are the small images on top.
+- **Zooms, b-roll and images** can be dragged, stretched and removed. The shape on a zoom shows how it moves.
 - **Images** can also be dropped or pasted onto the timeline.
 - **Ask AI** works here too and knows what is selected and where the playhead is.
 

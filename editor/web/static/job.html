@@ -4,31 +4,36 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Edit Short</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/editor.ico">
+  <link rel="stylesheet" href="/static/app.css?v=2">
 </head>
-<body>
+<body class="ed">
   <header class="top">
-    <a href="/">← Videos</a>
-    <a id="parent" hidden title="The long recording this clip comes from">← Recording</a>
-    <b id="title"></b>
+    <a href="/videos" class="iconbtn" title="All videos" aria-label="All videos"><svg class="ic"><use href="/static/icons.svg#back"/></svg></a>
+    <button id="title" class="name" title="Rename"></button>
+    <a id="parent" class="muted small" hidden title="The long recording this clip comes from"></a>
     <span id="pill" class="pill"></span>
-    <span class="seg2" data-full><button id="mtext" class="on" title="Edit by reading: the words are the video">Transcript</button><button id="mtime" title="Edit on tracks: drag cuts, captions, zooms and images">Timeline</button></span>
     <span class="grow"></span>
-    <span id="disk" class="muted"></span>
-    <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
-    <button id="bredo" title="Make the whole edit again from your original clips with the current rules. Undo brings this version back.">↻ Redo edit</button>
-    <button id="rprev" title="Render a new 540p preview">Render preview</button>
+    <span class="seg2" data-full><button id="mtext" class="on" title="Edit by reading: the words are the video">Edit</button><button id="mtime" title="Edit on tracks: drag cuts, captions, zooms and images">Timeline</button></span>
+    <span class="grow"></span>
+    <button id="undo" class="iconbtn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="ic"><use href="/static/icons.svg#undo"/></svg></button>
     <button id="rfinal" class="primary" title="Render full 1080×1920">Render final</button>
-    <a id="dl" class="button" hidden>⬇ Download</a>
+    <a id="dl" class="button" hidden></a>
+    <details class="menu"><summary class="iconbtn" aria-label="More"><svg class="ic"><use href="/static/icons.svg#more"/></svg></summary><div>
+      <button id="rprev" title="Render a new 540p preview">Render the preview again</button>
+      <button id="bredo" title="Make the whole edit again from your original clips with the current rules. Undo brings this version back.">Redo the whole edit</button>
+      <hr>
+      <button id="srt">Download captions (.srt)</button>
+      <button id="bexport" data-full title="Timeline and media for DaVinci Resolve or Premiere">Export for DaVinci</button>
+      <a id="dlexport" class="button" hidden></a>
+      <hr>
+      <button id="cleanup" class="danger" title="Deletes videos, keeps the small edit files">Delete media, keep the edit</button>
+      <button id="del" class="danger" title="Deletes everything, including the edit history">Delete video</button></div></details>
   </header>
-  <div id="banner" class="banner" hidden></div>
+  <div id="banner" class="banner" role="status" hidden></div>
   <div id="checkcut" class="banner check" hidden>
-    <span class="grow"><b>Check the cut.</b> <span id="cutinfo"></span> Watch it, then cut or restore words below. Images, zooms and music come next.</span>
+    <span class="grow"><b>Check the cut.</b> <span id="cutinfo"></span> Watch it, then cut or restore words. Images, zooms and music come next.</span>
     <button id="bfinish" class="primary">Looks good, continue</button>
-  </div>
-  <div id="pending" hidden role="status">
-    <span class="grow"><b>Your changes are saved,</b> but not in the preview yet. Keep editing, then update it once.</span>
-    <button id="pendgo" class="primary">Update preview</button>
   </div>
   <dialog id="redobox">
     <h2>Make the whole edit again</h2>
@@ -43,107 +48,31 @@
         <video id="video" controls playsinline preload="auto"></video>
         <div id="vstate" class="vstate"></div>
       </div>
+      <div id="pending" hidden role="status"><span>Saved, but not in the preview yet. Keep going, then update once.</span>
+        <button id="pendgo" class="primary">Update preview</button></div>
       <div id="meta" class="meta"></div>
-
-      <section class="panel" id="p-pool" data-full>
-        <h3>Your images &amp; b-roll <span class="muted hint">the AI uses these first, before searching the web</span></h3>
-        <label id="pooldrop" class="drop small">Drop all your images and videos here, or <span class="link">browse</span><input type="file" id="poolpick" multiple accept="image/*,video/*" hidden></label>
-        <div id="pool"></div>
-      </section>
-
-      <section class="panel" id="p-hook" data-full>
-        <h3>Hook text</h3>
-        <div class="row">
-          <input id="hook" placeholder="Shown at the top for the first 3 s">
-          <button id="hooksave">Set</button>
-        </div>
-        <div id="hooks" class="chips"></div>
-      </section>
-
-      <section class="panel" id="p-look">
-        <h3>Captions<span data-full> &amp; pace</span></h3>
-        <div id="look"></div>
-        <div class="row" data-full style="margin-top:8px"><span class="muted">Pauses between words</span>
-          <select id="pace"><option value="relaxed">Relaxed</option><option value="normal">Normal</option><option value="snappy">Snappy</option></select></div>
-      </section>
-
-      <section class="panel" data-cap>
-        <h3>Language</h3>
-        <div class="row"><span class="muted">Captions in</span>
-          <select id="caplang" class="grow"><option value="hinglish">Hinglish</option><option value="hindi">हिन्दी (Hindi)</option><option value="english">English</option></select></div>
-        <textarea id="capnote" rows="2" maxlength="2000" placeholder="Names or words to get right (optional)"></textarea>
-        <button id="capagain" title="Uses the saved transcript, so nothing is uploaded again. Undo brings the current captions back.">Make captions again</button>
-      </section>
-
-      <section class="panel" id="p-people" data-full>
-        <h3>People</h3>
-        <div id="people"></div>
-      </section>
-
-      <section class="panel" id="p-music" data-full>
-        <h3>Music &amp; voice</h3>
-        <div id="music"></div>
-        <label class="check" title="The first time takes a few seconds per minute of recording. The music isn't affected."><input type="checkbox" id="echo"> Reduce echo and reverb in my voice <span id="echobusy" class="muted small" hidden>cleaning your voice…</span></label>
-      </section>
-
-      <section class="panel" data-full>
-        <h3>Image cards <span class="muted hint">copy any image, select words, press Ctrl+V</span></h3>
-        <div id="overlays"></div>
-      </section>
-
-      <section class="panel" data-full>
-        <h3>Layouts</h3>
-        <div id="segments"></div>
-      </section>
-
-      <section class="panel" data-full>
-        <h3>Clips</h3>
-        <div id="clips"></div>
-      </section>
-
-      <section class="panel dangerzone">
-        <h3>After uploading</h3>
-        <button id="bexport" data-full title="Timeline + media for DaVinci Resolve / Premiere">Export for DaVinci</button>
-        <a id="dlexport" class="button" hidden>⬇ Export zip</a>
-        <button id="srt">⬇ Captions (.srt)</button>
-        <button id="cleanup" class="danger" title="Deletes videos, keeps the small edit files">Delete media</button>
-        <button id="del" class="danger" title="Deletes everything, including the edit history">Delete video</button>
-      </section>
     </aside>
 
-    <section class="right">
-      <section class="panel ai" id="p-ai">
-        <h3>Ask AI to change anything <span class="muted hint" id="aihint">it knows the whole video, every take, and the words you select</span></h3>
-        <div class="row">
-          <textarea id="prompt" rows="2" placeholder='e.g. "I said the setup line three times, keep the second take instead of the third" · "yeh part hata do" (select words first) · "PS5 ka logo dikhao jab PlayStation bolu"'></textarea>
-          <button id="send" class="primary">Apply</button>
-        </div>
-        <div id="log" class="log"></div>
-      </section>
+    <section class="work" id="work" data-now="captions">
+      <div class="tabbar" role="tablist" aria-label="What to edit" data-full>
+        <button role="tab" data-etab="captions"><svg class="ic"><use href="/static/icons.svg#text"/></svg><span>Cut and captions</span></button>
+        <button role="tab" data-etab="media"><svg class="ic"><use href="/static/icons.svg#image"/></svg><span>Images and b-roll</span></button>
+        <button role="tab" data-etab="framing"><svg class="ic"><use href="/static/icons.svg#frame"/></svg><span>Zoom and people</span></button>
+        <button role="tab" data-etab="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Music and voice</span></button>
+        <button role="tab" data-etab="review"><svg class="ic"><use href="/static/icons.svg#list"/></svg><span>Review</span><em id="rvcount" hidden></em></button>
+      </div>
 
-      <section class="panel" data-full>
-        <div class="tbar">
-          <h3>AI review</h3>
-          <button id="breview" title="A stronger model checks captions, cuts, layouts and images (with frames of the preview) and fixes what it can">Review edit</button>
-        </div>
-        <div id="review"><div class="muted">Not reviewed yet.</div></div>
-      </section>
-
-      <section class="panel">
-        <div class="tbar">
-          <h3>Transcript</h3>
-          <span class="muted" id="keyshint">Click = jump · drag or Shift+click = select · X cut · R restore · E edit caption · Space play</span>
-        </div>
+      <section class="words">
         <div class="selwrap" id="selwrap">
         <div id="selbar" class="selbar">
-          <span id="selinfo">Select words to cut, restore or fix captions</span>
-          <button id="bcut" disabled>Cut (X)</button>
-          <button id="brestore" disabled>Restore (R)</button>
-          <button id="bedit" disabled>Edit caption (E)</button>
-          <button id="blisten" disabled title="These captions don't match what is said? The AI listens to the selected words again and rewrites them.">Listen again</button>
+          <span id="selinfo"></span>
+          <button id="bcut" disabled title="Cut these words out (X)">Cut</button>
+          <button id="brestore" disabled title="Bring these words back (R)">Restore</button>
+          <button id="bedit" class="g-captions" disabled title="Change what the caption says (E)">Edit caption</button>
+          <button id="blisten" class="g-captions" disabled title="These captions don't match what is said? The AI listens to the selected words again and rewrites them.">Listen again</button>
         </div>
         <div id="selbar2" class="selbar sel2" hidden>
-          <span class="grp"><b class="glabel" title="What fills the frame while you say these words">Screen shows</b>
+          <span class="grp g-media"><b class="glabel" title="What fills the frame while you say these words">Screen shows</b>
             <select id="lay" title="Layout while these words are spoken">
               <option value="cutaway">My screenshot / recording, full screen</option>
               <option value="split">Screenshot on top, me below</option>
@@ -153,12 +82,12 @@
             <select id="laymedia" title="Which screenshot / recording to show"></select>
             <button id="blay">Apply</button>
           </span>
-          <span class="grp" id="gpeople"><b class="glabel" title="Who says these words. The picture follows whoever talks.">Said by</b>
+          <span class="grp g-framing" id="gpeople"><b class="glabel" title="Who says these words. The picture follows whoever talks.">Said by</b>
             <select id="whosel" title="Who says these words"></select>
             <b class="glabel" title="Who is in the picture while these words are said, whoever says them">Show</b>
             <select id="showsel" title="Who is in the picture while these words are said"></select>
           </span>
-          <span class="grp"><b class="glabel" title="Moves the camera closer while you say these words">Zoom</b>
+          <span class="grp g-framing"><b class="glabel" title="Moves the camera closer while you say these words">Zoom</b>
             <select id="zstyle" title="How the zoom moves">
               <option value="smooth">Smooth (glides in)</option>
               <option value="impact">Impact (fast punch-in)</option>
@@ -177,7 +106,7 @@
             <button id="bzdraw" title="Drag a box in the picture around what to zoom in on">Draw a box</button>
             <button id="bzoomoff" title="Take zooms on these words away">Remove zoom</button>
           </span>
-          <span class="grp"><b class="glabel" title="A small picture that pops up while you say these words">Pop-up image</b>
+          <span class="grp g-media"><b class="glabel" title="A small picture that pops up while you say these words">Pop-up image</b>
             <select id="ovkind" title="Kind of image card">
               <option value="logo">Logo (one or more)</option>
               <option value="photo">Photo from the web</option>
@@ -186,24 +115,76 @@
             </select>
             <input id="ovq" placeholder="e.g. OpenAI, Claude, Gemini">
             <select id="ovmedia" hidden></select>
-            <a id="ovfind" class="button" target="_blank" rel="noopener noreferrer" title="Search Google Images in a new tab, then copy an image and press Ctrl+V here">Find it myself ↗</a>
+            <a id="ovfind" class="button" target="_blank" rel="noopener noreferrer" title="Search Google Images in a new tab, then copy an image and press Ctrl+V here">Find it myself</a>
             <button id="bov">Add image</button>
             <input type="file" id="ovfile" accept="image/*" hidden>
           </span>
         </div>
-        </div>
+                </div>
         <div id="transcript" class="transcript"></div>
         <div class="legend" data-full>
-          <span><i style="background:var(--orange)"></i>filler</span>
-          <span><i style="background:var(--purple)"></i>retake / false start</span>
-          <span><i style="background:var(--blue)"></i>cue word</span>
-          <span><i style="background:var(--green)"></i>AI</span>
-          <span><i style="background:var(--red)"></i>you</span>
-          <span><i style="background:var(--accent);height:6px;width:6px;border-radius:50%"></i>caption edited</span>
-          <span><i class="lg-seg"></i>layout</span>
-          <span><i class="lg-ov"></i>image card</span>
+          <label class="chk"><input type="checkbox" id="hidecut" checked> Fold what was cut</label>
+          <span><i style="background:var(--orange)"></i>filler</span><span><i style="background:var(--purple)"></i>retake</span><span><i style="background:var(--blue)"></i>cue word</span>
+          <span><i style="background:var(--green)"></i>cut by AI</span><span><i style="background:var(--red)"></i>cut by you</span>
+          <span><i class="dot"></i>caption edited</span><span><i class="lg-seg"></i>layout</span><span><i class="lg-ov"></i>image</span>
         </div>
       </section>
+
+      <section class="tools">
+        <div data-epane="captions">
+          <section class="panel" id="p-look">
+            <h3>Caption style</h3>
+            <div id="look"></div>
+          </section>
+          <section class="panel" id="p-pace" data-full><h3>Pauses between words</h3><div id="pacebox"></div></section>
+          <section class="panel" id="p-hook" data-full>
+            <h3>Hook text</h3>
+            <p class="muted small">Shown at the top for the first 3 seconds.</p>
+            <div class="row"><input id="hook" class="grow" placeholder="No hook text" aria-label="Hook text"><button id="hooksave">Set</button></div>
+            <div id="hooks" class="chips"></div>
+          </section>
+          <section class="panel" data-cap>
+            <h3>Language</h3>
+            <select id="caplang" aria-label="Captions in"><option value="hinglish">Hinglish</option><option value="hindi">हिन्दी (Hindi)</option><option value="english">English</option></select>
+            <textarea id="capnote" rows="2" maxlength="2000" placeholder="Names or words to get right (optional)"></textarea>
+            <button id="capagain" title="Uses the saved transcript, so nothing is uploaded again. Undo brings the current captions back.">Make captions again</button>
+          </section>
+        </div>
+        <div data-epane="media" hidden>
+          <section class="panel" id="p-pool">
+            <h3>Your images and b-roll</h3>
+            <label id="pooldrop" class="drop small"><svg class="ic"><use href="/static/icons.svg#image"/></svg><b>Add images or videos</b><input type="file" id="poolpick" multiple accept="image/*,video/*" hidden></label>
+            <div id="pool"></div>
+          </section>
+          <section class="panel"><h3>Pop-up images</h3><p class="muted small">You can also copy any picture, select words, and press Ctrl+V.</p><div id="overlays"></div></section>
+          <section class="panel"><h3>Full screen and split</h3><div id="segments"></div></section>
+        </div>
+        <div data-epane="framing" hidden>
+          <section class="panel" id="p-people"><h3>People</h3><div id="people"></div></section>
+          <section class="panel"><h3>Zooms</h3><div id="zooms"></div></section>
+          <section class="panel"><h3>Your clips in the frame</h3><div id="clips"></div></section>
+        </div>
+        <div data-epane="music" hidden>
+          <section class="panel" id="p-music">
+            <h3>Music</h3><div id="music"></div>
+            <h3>Your voice</h3>
+            <label class="check" title="The first time takes a few seconds per minute of recording. The music isn't affected."><input type="checkbox" id="echo"><span>Reduce echo in my voice<small id="echobusy" hidden>Cleaning your voice…</small></span></label>
+          </section>
+        </div>
+        <div data-epane="review" hidden>
+          <section class="panel"><div class="head"><h3>What the AI thinks of this edit</h3>
+            <button id="breview" title="A stronger model checks captions, cuts, layouts and images (with frames of the preview) and fixes what it can">Review again</button></div>
+            <div id="review"></div></section>
+        </div>
+      </section>
+
+      <div class="dock"><section class="ai" id="p-ai">
+        <div class="aihead"><b>Ask the AI</b> <span class="muted small" id="aihint">It knows the whole video, every take, and the words you select.</span><button id="ailess" class="iconbtn" title="Hide the conversation" aria-label="Hide the conversation"><svg class="ic"><use href="/static/icons.svg#x"/></svg></button></div>
+        <div id="log" class="log"></div>
+        <div class="row"><button id="aimore" class="iconbtn" title="Show the conversation" aria-label="Show the conversation"><svg class="ic"><use href="/static/icons.svg#chat"/></svg></button>
+          <textarea id="prompt" rows="1" aria-label="Ask the AI to change anything" placeholder='Ask the AI to change anything, e.g. "keep the second take" or "PS5 ka logo dikhao"'></textarea>
+          <button id="send" class="primary">Apply</button></div>
+      </section></div>
     </section>
   </main>
 
@@ -214,17 +195,17 @@
       <div id="lcards"></div><div id="lcap"></div><div id="lhook" hidden></div><div id="ldraw" hidden><i hidden></i></div><div id="lstate" class="vstate"></div>
     </div></div>
     <div class="tlside panel">
-      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="people">People</button><button data-tab="captions">Captions</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
+      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="captions">Captions</button><button data-tab="media">Images</button><button data-tab="people">People</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
       <div data-pane="item"><div id="insp"></div><div id="dockwords" hidden></div></div>
-      <div data-pane="people" id="dockpeople"></div><div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
+      <div data-pane="media" id="dockmedia"></div><div data-pane="people" id="dockpeople"></div><div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
     </div>
     <div class="tlai" id="dockai"></div>
     <div class="tlbar">
-      <button id="tlplay" class="primary" title="Play (Space)">▶</button><span id="tltime">0:00.0</span>
-      <button id="tlsplit" title="Cut the piece in two at the playhead (S)">✂ Split</button>
+      <button id="tlplay" class="primary" title="Play (Space)" aria-label="Play"><svg class="ic"><use href="/static/icons.svg#play"/></svg></button><span id="tltime">0:00.0</span>
+      <button id="tlsplit" title="Cut the piece in two at the playhead (S)"><svg class="ic"><use href="/static/icons.svg#cut"/></svg> Split</button>
       <button id="tldel" title="Remove what is selected (Delete)">Delete</button>
-      <button id="tladdz" title="Zoom in on the selected words, or on what you say at the playhead (Z)">+ Zoom</button>
-      <button id="tladdi" title="Pop-up image on the selected words, or on what you say at the playhead (I)">+ Image</button>
+      <button id="tladdz" title="Zoom in on the selected words, or on what you say at the playhead (Z)"><svg class="ic"><use href="/static/icons.svg#plus"/></svg> Zoom</button>
+      <button id="tladdi" title="Pop-up image on the selected words, or on what you say at the playhead (I)"><svg class="ic"><use href="/static/icons.svg#plus"/></svg> Image</button>
       <span class="muted keys">Space play · S split · Q / W trim start / end to playhead · Delete remove · Ctrl+Z undo</span>
       <span class="grow"></span>
       <button id="tlfit" title="Show the whole video">Fit</button><input type="range" id="tlzoom" min="0" max="100" value="0" title="Zoom the timeline (Ctrl + mouse wheel)" aria-label="Timeline zoom">
@@ -237,8 +218,8 @@
     <div id="tltip" hidden></div>
   </section>
 
-  <script src="/static/common.js"></script>
-  <script src="/static/timeline.js"></script>
-  <script src="/static/job.js"></script>
+  <script src="/static/common.js?v=2"></script>
+  <script src="/static/timeline.js?v=2"></script>
+  <script src="/static/job.js?v=2"></script>
 </body>
 </html>

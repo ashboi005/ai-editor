@@ -47,19 +47,27 @@ uv run python -m editor serve
 
 Without Tailscale the editor is only reachable on the PC itself. With it, it binds to the PC's **Tailscale IP** (it waits up to a minute for Tailscale), so only your Tailscale devices can reach it. Open `http://<that-ip>:8000` on the Mac. Allow Python through the Windows firewall for private networks if asked.
 
-**Home page:** choose what to make, then add files.
+The pages:
 
-- **One video:** upload any number of files in order (talking clips, screen recordings, screenshots). They become one Short. Screenshots in this list are always shown.
-  - **Images and b-roll for the AI to choose from:** drop everything you picked in one go. The AI looks at each one and uses the ones that fit what you say, before it searches the web.
-- **Clips from a long recording:** upload a Discord call, stream or podcast (hours are fine). See [Clips mode](#clips-mode).
-- **Just add captions:** upload a finished video and get the same video back with captions. See [Captions only](#captions-only).
-- **How should it be edited?** The brief the AI follows:
-  - a free prompt, length, pace, zooms, pop-up images, music and its level
-  - caption style (highlight, pop-in, one word, plain), font, thickness, size, outline, capitals and colour, with a sample of how it will look
-  - "Let me check the cut": stops after the cut, so you can fix it before images, zooms and music are added
-  - **Save as preset** / **Make default** keep your choices
-- **Suggestions** appear when you make the same change in 3 videos, or correct the same name in 2. They only apply if you accept.
-- The music library and your jobs.
+- **Home:** make a new video, or carry on with a recent one. Videos being worked on show here with their progress.
+- **Videos:** all of them, 12 at a time, with filters (to finish, finished, recordings) and a search by name. The "…" on a video renames or deletes it.
+- **Music:** add songs, listen, set mood and energy, delete.
+- **New video:** step by step. **Use my usual choices** on the first step jumps to the end, and every choice can still be changed there.
+
+**A new video** starts with what you have:
+
+- **Clips of me talking:** upload any number of files in order (talking clips, screen recordings, screenshots). They become one Short. Screenshots in this list are always shown.
+- **A long recording:** upload a Discord call, stream or podcast (hours are fine) and get several Shorts. See [Clips mode](#clips-mode).
+- **A finished video:** get the same video back with captions. See [Captions only](#captions-only).
+
+Then come the choices the AI follows, a step at a time:
+
+- **Cut and captions:** length, pauses, caption style (highlight, pop-in, one word, plain), font, thickness, size, outline, capitals and colour, with a sample of how it will look. "Let me check the cut first" stops after the cut, so you can fix it before images, zooms and music are added.
+- **Pictures and music:** how many pop-up images and zooms, which song and how loud.
+- **Your images:** drop all your images and b-roll in one go. The AI looks at each one and uses the ones that fit what you say, before it searches the web.
+- **Start:** tell the AI anything else in your own words, check your choices, upload. **Always start with these** and **Save as preset** keep them for next time.
+
+**Suggestions** appear on the home page when you make the same change in 3 videos, or correct the same name in 2. They only apply if you accept.
 
 **Processing** runs ingest → transcribe → rule cleanup → **AI director** (reads the brief and the whole recording, decides what stays) → caption spelling (lighter model) → *optional stop to check the cut* → plan (layouts, image cards, zooms, music, 3 hooks) → image search → preview → **AI review** (auto-applies safe fixes as one undo step) → re-render.
 
@@ -90,7 +98,7 @@ For a video you already edited. Nothing is cut: size, shape, frame rate, length 
 
 In translated lines the words share the line's time, so the highlighted word is approximate. HDR videos come out as normal 8-bit video.
 
-**Editor:**
+**Editor:** the video and the AI box are always in view. The tabs hold the rest: **Cut and captions**, **Images and b-roll**, **Zoom and people**, **Music and voice** and **Review**. Long stretches that were cut are folded into a button ("658 words cut"); click it to see them.
 
 - **Transcript:**
   - click = jump; drag or Shift+click = select
@@ -109,12 +117,12 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **People** (calls and podcasts):
   - **Find people** sees who is talking (the green border in a Discord call, otherwise the voices) and writes it next to the words. New call videos do this by themselves; without a border, press the button.
   - *Crop to whoever is talking* cuts the picture to that person's tile. Turns under about a second don't move it. Record in Discord's grid view if you can: the small tiles under a big one are blurry when enlarged. The more pixels, the sharper: in OBS set *Output (Scaled) Resolution* to 2560x1440 or more and a bitrate of 15 Mbps or higher (up to 2560 wide is kept).
-  - **Cut to reactions** (Off / Some / Lots): now and then the picture leaves whoever talks for someone laughing or throwing their hands up, or for the whole call. New calls get "Some"; the upload form has it as *Reactions in calls*. Each cut is on the timeline, where it can be moved or removed; pressing again replaces only the automatic ones. "Show more reactions" in the AI box works too.
+  - **Cut to reactions** (Off / Some / Lots): now and then the picture leaves whoever talks for someone laughing or throwing their hands up, or for the whole call. New calls get "Some"; a new video has it as *Reactions in calls*. Each cut is on the timeline, where it can be moved or removed; pressing again replaces only the automatic ones. "Show more reactions" in the AI box works too.
   - Names are read from the tiles when they show, and shared between clips of one recording. Type one yourself, or give two people the same name to make them one.
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
 - **Zoom on anything:** select words and write what to zoom on ("the red car"), or press **Draw a box** and drag around it. The zoom goes to one spot, it doesn't follow something that moves.
-- **Reduce echo and reverb in my voice:** a tickbox on the upload form and under **Music & voice** (or tell the AI box "echo kam karo"). For recordings without a microphone near your mouth. It runs on this PC, takes a few seconds per minute of recording, and leaves the music alone. The original sound is kept: untick it to go back.
+- **Reduce echo and reverb in my voice:** a tickbox when you make a video and under **Music and voice** (or tell the AI box "echo kam karo"). For recordings without a microphone near your mouth. It runs on this PC, takes a few seconds per minute of recording, and leaves the music alone. The original sound is kept: untick it to go back.
 - **Captions & pace:** change the style, font, thickness, size, outline, colour or pace at any time, or tell the AI box ("captions in Impact, thicker outline").
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
@@ -126,17 +134,17 @@ In translated lines the words share the line's time, so the highlighted word is 
   - examples: "price wala part hata do", "PS logo dikhao jab PlayStation bolu", "music thoda kam", "impact zoom on 'sabse zyada'", "crop into the bottom right corner here", "zoom on the red car", "yahan Riya ka reaction dikhao", "ye line Riya ne boli", "saare zooms hata do"
   - it knows every take, including the cut ones: "I said the setup line three times, keep the second one"
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
-- Changes are saved at once but nothing renders by itself. Make as many as you like, then press **Update preview** in the bar at the bottom.
+- Changes are saved at once but nothing renders by itself. Make as many as you like, then press **Update preview** under the video.
 - **Render final** gives the 1080×1920 MP4.
 - **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked. Cuts where the talking person changes are in it; the crop to them and zooms are not.
-- **Delete** next to a video on the home page removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
+- **Delete** in a video's "…" menu (on the Videos page or in the editor) removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
 - **Delete media** on a video's page only removes the big files and keeps the edit history. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
 
 **Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts.
 
 ## Timeline
 
-Press **Timeline** at the top of a video to edit on tracks instead of in the transcript. Both show the same edit, so you can switch any time.
+Press **Timeline** at the top of a video to edit on tracks instead of in the tabs. Both show the same edit, so you can switch any time.
 
 - **Uncut:** drag the edge of a piece. Outwards brings back what was cut, inwards cuts more, to the frame. Words, captions, zooms and images follow. Edges catch next to words; hold Shift to stop anywhere.
 - **✂ marks** show where something was cut. Click one to read it, hear it or bring it all back.

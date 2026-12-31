@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import camera, cast, edits, export, fonts, llm, pool, purge, sessions, subtitles, timeview
+from editor import camera, cast, edits, export, fonts, library, llm, pool, purge, sessions, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -56,12 +56,26 @@ class LiveRequests:
             LIVE.reset(token)
 
 
+class PageFiles(StaticFiles):
+    """The page's own files. Browsers ask each time whether they changed (a tiny answer if not), so
+    after an update nobody has a new page with old scripts."""
+
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
 # ---- request bodies ------------------------------------------------------------------
 class WordsBody(BaseModel):
     cut: list[int] = []
     restore: list[int] = []
     display: dict[int, str] = {}
     label: str | None = None
+
+
+class TitleBody(BaseModel):
+    title: str = Field("", max_length=200)
 
 
 class FrameBody(BaseModel):
@@ -297,6 +311,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     def state(job: Job) -> dict:
         s = edits.ui_state(job)
+        s["title"] = library.title(job.id, s["status"])
         if sessions.is_session(job):
             s["session"] = sessions.ui(job)
         if subtitles.is_captions(job):
@@ -388,15 +403,18 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
 
     # ---- pages ---------------------------------------------------------------------
     @app.get("/")
-    def index():
-        return FileResponse(STATIC / "index.html")
+    @app.get("/new")
+    @app.get("/videos")
+    @app.get("/music")
+    def index():        # one page that shows the part its address asks for
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/job/{job_id}")
     def job_page(job_id: str):
         page = "session.html" if sessions.is_session(get_job(job_id)) else "job.html"
-        return FileResponse(STATIC / page)
+        return FileResponse(STATIC / page, headers={"Cache-Control": "no-cache"})
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", PageFiles(directory=STATIC), name="static")
     app.mount("/jobs", StaticFiles(directory=jobs_root()), name="jobs")
     app.mount("/music", StaticFiles(directory=music_mod.music_dir()), name="music")
 
@@ -435,6 +453,17 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             return music_mod.update_track(file, mood=body.mood, energy=body.energy, title=body.title).model_dump()
         except KeyError:
             raise HTTPException(404, "No such track")
+
+    @app.delete("/api/music/track")
+    def music_delete(file: str):
+        if file not in {t.file for t in music_mod.load_manifest()}:
+            raise HTTPException(404, "No such track")
+        try:
+            (music_mod.music_dir() / file).unlink(missing_ok=True)
+        except PermissionError:
+            raise HTTPException(409, "The file is being played or used right now. Stop it, then try again.")
+        music_mod.refresh()
+        return music_library()
 
     @app.post("/api/music/scan")
     def music_scan():
@@ -511,6 +540,24 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                         "preview": s.get("preview", {}).get("url"), "mb": mb})
         return out
 
+    @app.get("/api/videos")
+    def list_videos(page: int = 1, per: int = 12, show: str = "all", q: str = "", sort: str = "new"):
+        """One page of the videos, with a picture of each."""
+        return library.page(page, min(max(per, 1), 60), show if show in library.SHOWS else "all", q[:100], sort)
+
+    @app.get("/api/jobs/{job_id}/thumb")
+    def thumb(job_id: str):
+        f = library.picture(get_job(job_id))
+        if f is None:
+            raise HTTPException(404, "No picture yet")
+        return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "max-age=604800"})
+
+    @app.post("/api/jobs/{job_id}/title")
+    def post_title(job_id: str, body: TitleBody):
+        job = get_job(job_id)
+        library.rename(job, body.title)
+        return {"title": library.title(job.id, job.status())}
+
     @app.post("/api/jobs")
     async def create_job(files: list[UploadFile] = File(...), meta: str = Form("{}")):
         try:
@@ -530,6 +577,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
             raise HTTPException(400, "Add at least one video you talk in.")
         files, items = [f for f in files if f not in boxed], [it for it in items if it.get("role") != "pool"]
         job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
+        if m.get("name"):
+            library.rename(job, str(m["name"]))
         up, roles, notes = job.dir / "uploads", {}, {}
         saved = await run_in_threadpool(save_uploads, files, job)
         if boxed:
@@ -563,6 +612,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         except ValueError as e:
             raise HTTPException(400, f"Something in the form isn't valid: {e}")
         job = Job.create(m.get("name") or Path(files[0].filename or "recording").stem)
+        if m.get("name"):
+            library.rename(job, str(m["name"]))
         saved = await run_in_threadpool(save_uploads, files, job)
         job.save("session.json", sessions.Session(request=r))
         fixture = Path(m["fixture"]) if m.get("fixture") and os.environ.get("EDITOR_ALLOW_FIXTURE") == "1" else None
@@ -585,6 +636,8 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
         if len(files) != 1:
             raise HTTPException(400, "Upload one finished video at a time.")
         job = Job.create(m.get("name") or Path(files[0].filename or "video").stem)
+        if m.get("name"):
+            library.rename(job, str(m["name"]))
         saved = await run_in_threadpool(save_uploads, files, job)
         job.save(subtitles.FILE, r)
         fixture = Path(m["fixture"]) if m.get("fixture") and os.environ.get("EDITOR_ALLOW_FIXTURE") == "1" else None

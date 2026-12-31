@@ -28,8 +28,18 @@ const STAGES = [["ingest", "Preparing files"], ["transcribe", "Transcribing"], [
 const ZOOM_NAMES = { smooth: "smooth", cut: "instant", impact: "impact", slow_in: "slow in", slow_out: "slow out" };
 const LAYOUT_NAMES = { cutaway: "full-screen media", split: "split", bubble: "face bubble", face: "zoom" };
 
-document.title = `Edit · ${JOB}`;
-$("#title").textContent = JOB;
+
+// ---------------------------------------------------------------- tabs
+// Each tab has its own tools. The words stay next to the ones you choose words for.
+const HINTS = { captions: "Select words to change them", media: "Select the words an image belongs to", framing: "Select words to zoom in on" };
+function etab(name) {
+  $("#work").dataset.now = name;
+  document.querySelectorAll("[data-etab]").forEach(b => b.setAttribute("aria-selected", b.dataset.etab === name));
+  document.querySelectorAll("[data-epane]").forEach(p => { p.hidden = p.dataset.epane !== name; });
+  try { sessionStorage.setItem("etab", name); } catch { /* private window */ }
+  if (S) updateSelbar();
+}
+document.querySelector(".tabbar").addEventListener("click", e => { const b = e.target.closest("[data-etab]"); if (b) etab(b.dataset.etab); });
 
 // ---------------------------------------------------------------- loading & polling
 async function load() {
@@ -73,17 +83,15 @@ function setupCaptions() {
   if (!S.captions || capSetup) return;
   capSetup = true;
   document.body.classList.add("caponly");
-  document.title = `Captions · ${JOB}`;
-  $("#bcut").textContent = "Hide (X)"; $("#brestore").textContent = "Show (R)";
-  $("#keyshint").textContent = "Click = jump · drag or Shift+click = select · E edit caption · X hide · R show again · Space play";
-  $("#aihint").textContent = "captions only: wording, spelling, style, position";
-  $("#selinfo").textContent = "Select words to fix or hide their captions";
+  etab("captions");
+  $("#bcut").textContent = "Hide"; $("#brestore").textContent = "Show"; $("#bcut").title = "No caption for these words (X)"; $("#brestore").title = "Show their caption again (R)";
+  $("#aihint").textContent = "It can change the captions: wording, spelling, style and position.";
   $("#prompt").placeholder = 'e.g. "Kojima is spelled wrong everywhere" · "captions thode upar karo" · "white, one word at a time"';
 }
 function renderCaptions() {
   if (!S.captions) return;
   const st = S.status.state, clip = S.clips?.[0];
-  if (clip?.w) $(".player").style.cssText = `aspect-ratio:${clip.w}/${clip.h};width:min(100%, calc(62vh * ${clip.w} / ${clip.h}))`;
+  if (clip?.w) { $(".player").style.setProperty("--ar", clip.w / clip.h); $(".editor").classList.toggle("wide", clip.w > clip.h); }
   const now = S.plan?.language || S.captions.language, key = now + "|" + S.captions.prompt;
   if (key !== capShown) { capShown = key; $("#caplang").value = now; $("#capnote").value = S.captions.prompt; }
   $("#capagain").disabled = $("#caplang").disabled = BUSY.has(st) || st === "archived" || !S.clips;
@@ -91,8 +99,8 @@ function renderCaptions() {
   else if (S.stats?.note && st === "ready") showBanner(S.stats.note);
   if (S.plan) $("#meta").textContent = [fmtTime(S.plan.duration), CAPTION_LANGS.find(l => l[0] === now)?.[1] + " captions", S.stats?.transcriber, S.stats?.llm !== "none" && S.stats?.llm].filter(Boolean).join(" · ");
 }
-function captionsAgain(ask = true) {
-  if (ask && S.history && !confirm("Make all captions again? Your own caption changes are replaced. Undo brings them back.")) return;
+async function captionsAgain(confirmed) {
+  if (confirmed !== true && S.history && !await ask("Your own caption changes are replaced. Undo brings them back.", { title: "Make all captions again?", ok: "Make them again" })) return;
   mutate("/captions", { language: $("#caplang").value, prompt: $("#capnote").value.trim() });
 }
 
@@ -101,8 +109,10 @@ function render() {
   setupCaptions();
   const st = S.status.state;
   const pill = $("#pill");
+  document.title = `${S.title}, ${S.captions ? "captions" : "edit"}`;
+  $("#title").textContent = S.title;
   pill.className = "pill " + st;
-  pill.textContent = st === "processing" || st === "rendering" || st === "queued" ? (S.status.message || st) : st;
+  pill.textContent = BUSY.has(st) ? (S.status.message || st) : st === "error" ? "Failed" : st === "archived" ? "Files deleted" : "";
 
   // Banner
   if (st === "error") showBanner(S.status.message || "Something failed", true);
@@ -123,6 +133,7 @@ function render() {
   const stale = previewStale() && st !== "archived";
   $("#vstate").textContent = !stale ? "" : BUSY.has(st) ? "Updating preview…" : "Before your changes";
   $("#pending").hidden = !stale || BUSY.has(st);
+  $("#work").classList.toggle("nowords", !S.words);
 
   // Meta line
   if (S.plan) {
@@ -144,14 +155,14 @@ function render() {
     dl.hidden = false;
     dl.href = `/api/jobs/${encodeURIComponent(JOB)}/download/final`;
     const fresh = S.final.version === S.plan?.version;
-    dl.textContent = fresh ? `⬇ Download (${S.final.mb} MB)` : "⬇ Download (older edit)";
+    dl.innerHTML = icon("down") + (fresh ? " Download" : " Older version"); dl.title = fresh ? `The finished video, ${S.final.mb} MB` : "The last finished video. It doesn't have your latest changes.";
     dl.className = fresh ? "button primary" : "button";
     $("#rfinal").className = fresh ? "" : "primary";
   } else dl.hidden = true;
 
   // Hook (don't clobber while typing)
   if (document.activeElement !== $("#hook")) $("#hook").value = S.plan?.hook_text || "";
-  ["#hook", "#hooksave", "#prompt", "#send", "#cleanup", "#srt"].forEach(id => $(id).disabled = !ready);
+  ["#title", "#hook", "#hooksave", "#prompt", "#send", "#cleanup", "#srt"].forEach(id => $(id).disabled = !ready);
   $("#srt").disabled = !ready;
 
   renderLook();
@@ -168,23 +179,22 @@ function render() {
   // After a failure the clips and transcript are often fine: the edit can simply run again.
   const retry = st === "error" && !!S.clips;
   $("#bredo").disabled = !(ready || retry) || BUSY.has(st);
-  $("#bredo").textContent = retry && !S.plan ? "↻ Try again" : "↻ Redo edit";
-  if (S.status.parent) { $("#parent").hidden = false; $("#parent").href = "/job/" + encodeURIComponent(S.status.parent); }
+  $("#bredo").textContent = retry && !S.plan ? "Try again" : "Redo the whole edit";
+  if (S.status.parent) { $("#parent").hidden = false; $("#parent").href = "/job/" + encodeURIComponent(S.status.parent); $("#parent").textContent = "From a recording"; }
   $("#dlexport").hidden = !S.export;
-  if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `⬇ Export zip (${S.export.mb} MB)`; }
+  if (S.export) { $("#dlexport").href = `/api/jobs/${encodeURIComponent(JOB)}/download/export`; $("#dlexport").textContent = `Download the export (${S.export.mb} MB)`; }
   renderCaptions();
   $("#bredo").hidden = !!S.captions && !retry;
   renderTranscript();
-  showDisk();
 }
 
 let lookShown = "";
 function renderLook() {
-  const key = JSON.stringify([S.plan?.look, S.plan?.hook_options, S.plan?.language, !!FONTS]);
+  const key = JSON.stringify([S.plan?.look, S.plan?.pace, S.plan?.hook_options, S.plan?.language, !!FONTS]);
   if (!S.plan || key === lookShown) return;   // don't rebuild under the user's cursor
   lookShown = key;
   drawLook($("#look"), S.plan.look, !!S.captions, S.plan.language === "hindi");
-  $("#pace").value = S.plan.pace;
+  if (!S.captions) $("#pacebox").innerHTML = seg("pace", PACES, S.plan.pace);
   $("#hooks").innerHTML = (S.plan.hook_options || []).map(h => `<button data-hook="${esc(h)}">${esc(h)}</button>`).join("");
 }
 
@@ -234,12 +244,12 @@ function renderPeople() {
     <label class="chk"><input type="checkbox" data-follow ${follows ? "checked" : ""} ${ready ? "" : "disabled"}> Crop to whoever is talking</label>
     ${follows ? `<div class="row wrap" style="margin:6px 0" title="Now and then the picture cuts to someone laughing or reacting, or to the whole call. Pressing again replaces only these cuts."><span class="grow">Cut to reactions <span class="muted small" data-cuts>${cuts ? `${cuts} now` : ""}</span></span>
       ${[["none", "Off"], ["some", "Some"], ["lots", "Lots"]].map(([v, l]) => `<button class="small" data-camera="${v}" ${ready && (cuts || v !== "none") ? "" : "disabled"}>${l}</button>`).join("")}</div>` : ""}
-    ${lost ? '<p class="muted small" style="margin:6px 0">Press ◎ to mark where someone is in the picture, so it can crop to them.</p>' : ""}
+    ${lost ? '<p class="muted small" style="margin:6px 0">Press the frame button to mark where someone is in the picture, so it can crop to them.</p>' : ""}
     ${S.people.list.map(p => `<div class="person" data-person="${esc(p.id)}" style="--pc:${personColor(p.id)}">
-      ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : '<span class="nopic">♪</span>'}
+      ${p.picture ? `<img src="${esc(p.picture)}" alt="">` : `<span class="nopic">${icon("music")}</span>`}
       <input value="${p.named ? esc(p.name) : ""}" placeholder="${esc(p.name)}: who is it?" maxlength="40" aria-label="Name" title="Give two people the same name to make them one" ${ready ? "" : "disabled"}>
       ${p.words ? `<a href="#" data-firstword title="Jump to the first thing they say">${p.words} word${p.words === 1 ? "" : "s"}</a>` : '<span class="muted">silent</span>'}
-      <button data-place title="${p.placed ? "Wrong place? " : ""}Mark where they are in the picture" class="${p.placed ? "" : "want"}" ${ready ? "" : "disabled"}>◎</button></div>`).join("")}
+      <button data-place title="${p.placed ? "Wrong place? " : ""}Mark where they are in the picture" class="iconbtn ${p.placed ? "" : "want"}" aria-label="Mark where they are" ${ready ? "" : "disabled"}>${icon("frame")}</button></div>`).join("")}
     <button data-findpeople class="small" title="Look through the video again. Names you gave are kept, corrections of who says what are replaced. Undo brings them back." ${ready ? "" : "disabled"}>Look again</button>`;
 }
 $("#people").addEventListener("click", async e => {
@@ -266,9 +276,9 @@ $("#people").addEventListener("change", async e => {
   }
 });
 $("#people").addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); });
-$("#whosel").onchange = e => {
+$("#whosel").onchange = async e => {
   const ids = [...sel]; let person = e.target.value, name = "";
-  if (person === "new") { name = prompt("Who is it?") || ""; if (!name) { renderSelbar2(); return; } }
+  if (person === "new") { name = await ask("", { title: "Who is it?", ok: "Save", input: "" }) || ""; if (!name) { renderSelbar2(); return; } }
   if (person) mutate("/who", { ids, person, name });
 };
 $("#showsel").onchange = e => { const span = selSpan(); if (span) mutate("/show", { from_word: span[0], to_word: span[1], show: e.target.value }).then(() => renderSelbar2()); };
@@ -307,14 +317,15 @@ function segRow(s) {
           `<option value="${esc(c.id)}" ${c.id === s.media ? "selected" : ""}>${esc(c.id)} · ${esc(c.name)}</option>`).join("")}</select>
         ${s.media?.startsWith("v") && !s.synced ? `<label class="muted small" title="Where in the clip it begins. It moves back by itself if too little of the clip would be left.">from <input class="at" type="number" min="0" step="0.5" data-segfrom="${esc(s.id)}" value="${+s.media_start.toFixed(1)}"> s</label>` : ""}
         ${s.synced ? '<span class="muted small" title="Follows the talking clip in time">synced</span>' : ""}${s.zoom > 1 ? zoomSelect(s) : ""}`}
-      <button class="x" data-delseg="${esc(s.id)}" title="Remove">✕</button>
+      <button class="x" data-delseg="${esc(s.id)}" title="Remove">${icon("x")}</button>
     </div>`;
 }
 
 function renderSegments() {
   const box = $("#segments");
-  if (!S.segments) { fill(box, ""); return; }
-  fill(box, S.segments.length ? S.segments.map(segRow).join("") : '<div class="muted">Just you on screen. Select words in the transcript to show a screenshot or recording.</div>');
+  const shown = (S.segments || []).filter(s => s.layout !== "face"), zooms = (S.segments || []).filter(s => s.layout === "face");
+  fill(box, shown.map(segRow).join("") || '<p class="muted small">Just you on screen. Select words, then click one of your images or b-roll videos to show it.</p>');
+  fill($("#zooms"), zooms.map(segRow).join("") || '<p class="muted small">No zooms. Select words, then press Zoom in.</p>');
 }
 
 function ovCard(o) {
@@ -327,8 +338,8 @@ function ovCard(o) {
           <option value="top" ${o.position === "top" ? "selected" : ""}>Top</option>
           <option value="center" ${o.position === "center" ? "selected" : ""}>Middle</option>
         </select>
-        ${o.asset ? '<button data-ovlarge title="Show this picture full screen instead of as a small card">⤢ Larger</button>' : ""}
-        <button class="x" data-delov title="Remove">✕</button>
+        ${o.asset ? '<button data-ovlarge title="Show this picture full screen instead of as a small card">Larger</button>' : ""}
+        <button class="x" data-delov title="Remove">${icon("x")}</button>
       </div>
       <div class="thumbs">${o.candidates.map(a => `
         <img src="${esc(a.url)}" data-asset="${esc(a.id)}" class="${a.id === o.asset ? "on" : ""}"
@@ -337,7 +348,7 @@ function ovCard(o) {
       <div class="row">
         <input data-ovq value="${esc(o.query)}" placeholder="Search again…">
         <button data-ovsearch>Search</button>
-        <a class="button" data-ovfind href="${findUrl(o.query)}" target="_blank" rel="noopener noreferrer" title="Find it yourself, copy the image, click this card and press Ctrl+V">Find ↗</a>
+        <a class="button" data-ovfind href="${findUrl(o.query)}" target="_blank" rel="noopener noreferrer" title="Find it yourself, copy the image, click this card and press Ctrl+V">Google</a>
         <label class="button" title="Use your own image">Upload<input type="file" accept="image/*" data-ovup hidden></label>
       </div>
     </div>`;
@@ -353,8 +364,8 @@ function renderPool() {
   fill(box, `
     <div class="pool">${p.images.map(i => `
       <figure class="${i.used ? "used" : ""}" data-pool="${esc(i.id)}" title="${esc(i.name + (i.about ? "\n" + i.about : ""))}">
-        <img src="${esc(i.thumb || i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">${i.video ? `<i>▶ ${fmtTime(i.duration)}</i>` : ""}
-        ${i.used ? "<b>in video</b>" : ""}<button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">✕</button>
+        <img src="${esc(i.thumb || i.url)}" alt="${esc(i.about || i.name)}" loading="lazy">${i.video ? `<i>${icon("play")}${fmtTime(i.duration)}</i>` : ""}
+        ${i.used ? "<b>in video</b>" : ""}<button class="x" data-poolrm title="Remove from the box${i.used ? " and from the video" : ""}" aria-label="Remove ${esc(i.name)}">${icon("x")}</button>
       </figure>`).join("")}</div>
     ${p.failed.map(f => `<div class="warn small">${esc(f)}</div>`).join("")}
     <div class="muted small">${p.converting.length ? `Preparing ${esc(p.converting.join(", "))}…` : p.looking ? "The AI is looking at what they show…" : !p.images.length ? "" : ready ? "Select words and click one to put it there, tell the AI box (“play the gameplay clip from … up to …”), or let the AI do it:" :
@@ -399,7 +410,7 @@ $("#pool").addEventListener("click", e => {
 function renderOverlays() {
   const box = $("#overlays");
   if (!S.overlays) { fill(box, ""); return; }
-  if (!S.overlays.length) { fill(box, '<div class="muted">No image cards. Select words to add a logo or photo.</div>'); return; }
+  if (!S.overlays.length) { fill(box, '<p class="muted small">None yet. Select words, then add a logo or photo above them.</p>'); return; }
   fill(box, S.overlays.map(ovCard).join(""));
 }
 
@@ -410,25 +421,18 @@ function renderMusic() {
   const m = S.music || { enabled: false, volume_db: -16 };
   const lib = S.library || [];
   if (!lib.length) {
-    fill(box, '<div class="muted">Music library is empty. Add tracks on the home page, or put them in the <code>music</code> folder on the Predator and refresh.</div>');
+    fill(box, '<div class="muted">Music library is empty. <a href="/music">Add songs</a> first.</div>');
     return;
   }
-  const moods = [...new Set(lib.map(t => t.mood))].sort();
+  const moods = [...new Set(lib.map(t => t.mood))].sort(), on = m.enabled && !!m.track;
   fill(box, `
-    <div class="row">
-      <label class="chk"><input type="checkbox" id="mon" ${m.enabled && m.track ? "checked" : ""}> On</label>
-      <select id="mtrack" class="grow">${lib.map(t =>
-        `<option value="${esc(t.file)}" ${t.file === m.track ? "selected" : ""}>${esc(t.title)} · ${esc(t.mood)}</option>`).join("")}
-        ${m.track ? "" : '<option value="" selected>— none —</option>'}</select>
-      <button id="mnext" title="Another track with the same mood">Next</button>
-    </div>
-    <div class="row">
-      <select id="mmood" title="Pick a track by mood">${moods.map(x =>
-        `<option ${x === m.mood ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
-      <input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="How far the music sits under your voice. -10 is loud, -16 normal, -22 subtle">
-      <span id="mvoltxt" class="muted">${m.volume_db} dB</span>
-    </div>
-    ${m.track ? `<audio controls preload="none" src="/music/${encodeURIComponent(m.track)}"></audio>` : ""}`);
+    <div class="row wrap"><label class="check"><input type="checkbox" id="mon" ${on ? "checked" : ""}><span>Music in this video</span></label><span class="grow"></span>
+      ${lib.length > 1 ? `<button id="mnext" title="Another song with the same mood">Pick another</button>` : ""}
+      ${moods.length > 1 ? `<label class="chk">Mood <select id="mmood" title="Picks a song with this mood">${moods.map(x => `<option ${x === m.mood ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>` : ""}</div>
+    <label class="field"><span>How loud under your voice</span><span class="row"><input type="range" id="mvol" min="-40" max="-6" step="1" value="${m.volume_db}" class="grow" title="-10 is loud, -16 normal, -22 subtle"><span id="mvoltxt" class="muted num">${m.volume_db} dB</span></span></label>
+    <div class="rows songs">${lib.map(t => `<div class="line ${t.file === m.track && on ? "on" : ""}">${songButton(t.file)}<span class="grow"><b title="${esc(t.title)}">${esc(t.title)}</b><small>${esc(t.mood)}, ${esc(t.energy)} energy, ${fmtTime(t.duration)}</small></span>
+      ${t.file === m.track && on ? '<span class="tag done">In the video</span>' : `<button data-track="${esc(t.file)}">Use</button>`}</div>`).join("")}</div>`);
+  Song.paint();
 }
 
 function findUrl(q) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q || ""); }
@@ -436,6 +440,9 @@ let activeOv = null;   // the image card last clicked: Ctrl+V replaces its pictu
 
 function renderReview() {
   const box = $("#review");
+  const todo = (S.review?.issues || []).filter(it => !it.applied).length;
+  $("#rvcount").hidden = !todo; $("#rvcount").textContent = todo;
+  $("#breview").textContent = S.review ? "Review again" : "Review this edit";
   $("#breview").disabled = !S.plan || S.status.state === "archived" || BUSY.has(S.status.state);
   const rv = S.review;
   if (!rv) { fill(box, '<div class="muted">Not reviewed yet. Runs automatically after processing when an AI key is set.</div>'); return; }
@@ -494,6 +501,24 @@ function selSpan() {
   return ids.length ? [ids[0], ids[ids.length - 1]] : null;
 }
 
+// Long stretches that were cut are folded into one button, so the video reads as it is now.
+const FOLD = 4;                 // fewer cut words than that stay visible
+const unfolded = new Set();     // first word ids of the stretches opened by hand
+let folding = true;
+try { folding = localStorage.getItem("fold") !== "off"; } catch { /* private window */ }
+function foldable() {
+  const runs = new Map(); let run = [];
+  const end = () => { if (run.length >= FOLD) run.forEach(w => runs.set(w.id, run)); run = []; };
+  for (const w of S.words) { if (!w.cut || run.length && run[0].clip !== w.clip) end(); if (w.cut) run.push(w); }
+  end();
+  return runs;
+}
+$("#hidecut").onchange = e => {
+  folding = e.target.checked; unfolded.clear();
+  try { localStorage.setItem("fold", folding ? "on" : "off"); } catch { /* private window */ }
+  renderTranscript();
+};
+
 function renderTranscript() {
   const box = $("#transcript");
   if (!S.words) {
@@ -502,7 +527,7 @@ function renderTranscript() {
     const idx = stages.findIndex(([k]) => k === cur);
     fill(box, S.status.state === "error" ? `<div class="muted">Processing failed. See the message above.</div>` :
       `<div class="stages">${stages.map(([k, label], i) =>
-        `<div class="stage ${i < idx ? "done" : i === idx ? "active" : ""}">${i < idx ? "✓" : i === idx ? "●" : "○"} ${label}</div>`).join("")}</div>`);
+        `<div class="doing ${i < idx ? "done" : i === idx ? "active" : ""}">${i < idx ? "✓" : i === idx ? "●" : "○"} ${label}</div>`).join("")}</div>`);
     return;
   }
   const names = Object.fromEntries((S.clips || []).map(c => [c.id, c.name]));
@@ -510,12 +535,20 @@ function renderTranscript() {
   (S.segments || []).forEach(s => { for (let i = s.from_word; i <= s.to_word; i++) segOf[i] = s; });
   (S.overlays || []).forEach(o => { for (let i = o.at_word; i <= o.until_word; i++) ovOf[i] = o; });
   let html = "", lastClip = null, lastWho = null;
+  const runs = folding && !S.captions ? foldable() : new Map();
+  $("#hidecut").checked = folding;
   const turns = (S.people?.list || []).filter(p => p.words).length > 1;
   for (const w of S.words) {
     if (w.clip !== lastClip) {
       html += `<span class="clipsep">${esc(w.clip)} · ${esc(names[w.clip] || "")}</span>`;
       lastClip = w.clip; lastWho = null;
     }
+    const run = runs.get(w.id);
+    if (run && !unfolded.has(run[0].id)) {
+      if (run[0] === w) html += `<button class="fold" data-unfold="${w.id}" title="${esc(run.slice(0, 40).map(x => x.display || x.text).join(" ") + (run.length > 40 ? " …" : ""))}">${run.length} words cut</button> `;
+      continue;
+    }
+    if (run && run[0] === w) html += `<button class="fold" data-refold="${w.id}">Hide</button> `;
     if (turns && w.who && w.who !== lastWho && !w.cut) { lastWho = w.who; html += `<span class="whotag" style="--pc:${personColor(w.who)}">${esc(personName(w.who))}</span>`; }
     const cls = ["w"];
     if (w.cut) cls.push("cut", "r-" + (w.reason || "manual"));
@@ -539,7 +572,7 @@ function updateSelbar() {
   const ids = [...sel];
   const words = ids.map(id => S.words[id]).filter(Boolean);
   const nCut = words.filter(w => w.cut).length;
-  $("#selinfo").textContent = ids.length ? `${ids.length} word${ids.length === 1 ? "" : "s"} selected` : (S.captions ? "Select words to fix or hide their captions" : "Select words to cut, restore or fix captions");
+  $("#selinfo").textContent = ids.length ? nCut && nCut < ids.length ? `${ids.length - nCut} selected, ${nCut} cut between` : `${ids.length} word${ids.length === 1 ? "" : "s"} selected` : !S.words ? "" : S.captions ? "Select words to fix or hide their captions" : HINTS[TL.on ? "captions" : $("#work").dataset.now] || "";
   const ready = S.status.state !== "archived";
   $("#bcut").disabled = !ready || !words.length || nCut === words.length;
   $("#brestore").disabled = !ready || !nCut;
@@ -596,6 +629,11 @@ document.addEventListener("mouseup", e => {
     const w = S.words[+el.dataset.id];
     if (w && at(w) != null) { video.currentTime = at(w) + 0.01; }
   }
+});
+tbox.addEventListener("click", e => {
+  const d = e.target.closest(".fold")?.dataset; if (!d) return;
+  d.unfold ? unfolded.add(+d.unfold) : unfolded.delete(+d.refold);
+  renderTranscript();
 });
 tbox.addEventListener("dblclick", e => { const el = wordEl(e.target); if (el) editCaption(); });
 
@@ -669,6 +707,11 @@ function editCaption() {
   input.addEventListener("blur", () => finish(true));
 }
 
+$("#title").onclick = async () => {
+  const name = await ask("Leave it empty to go back to the name of the file.", { title: "Rename", ok: "Save", input: S?.title || "" });
+  if (name == null) return;
+  try { S.title = (await api(`/api/jobs/${encodeURIComponent(JOB)}/title`, { json: { title: name } })).title; render(); } catch (e) { showBanner(e.message, true); }
+};
 $("#bcut").onclick = cutSel;
 $("#brestore").onclick = restoreSel;
 $("#bedit").onclick = editCaption;
@@ -676,7 +719,7 @@ $("#blisten").onclick = async e => {
   const b = e.target; b.disabled = true; b.textContent = "Listening…";
   const r = await mutate("/listen", { ids: [...sel].sort((x, y) => x - y) });
   b.textContent = "Listen again"; b.disabled = !sel.size;
-  if (r) showBanner(r.notes.length ? r.notes.join(" ") : "Captions checked against what is said.");
+  if (r) { showBanner(r.notes.length ? r.notes.join(" ") : "Captions checked against what is said."); bannerUntil = Date.now() + 10000; }
 };
 $("#undo").onclick = async () => {
   const r = await mutate("/undo");
@@ -824,17 +867,19 @@ document.addEventListener("change", async e => {
       media_start: e.target.dataset.segmedia ? 0 : +(row.querySelector("[data-segfrom]")?.value || 0) });
   }
   if (e.target.id === "mon") mutate("/music", { enabled: e.target.checked });
-  if (e.target.id === "mtrack" && e.target.value) mutate("/music", { track: e.target.value });
   if (e.target.id === "mmood") mutate("/music", { mood: e.target.value });
   if (e.target.id === "mvol") mutate("/music", { volume_db: +e.target.value });
 });
 document.addEventListener("input", e => { if (e.target.id === "mvol") $("#mvoltxt").textContent = e.target.value + " dB"; });
-document.addEventListener("click", e => { if (e.target.id === "mnext") mutate("/music", { next: true }); });
+document.addEventListener("click", e => {
+  if (e.target.id === "mnext") mutate("/music", { next: true });
+  if (e.target.dataset?.track) mutate("/music", { track: e.target.dataset.track });
+});
 
 $("#breview").onclick = () => mutate("/review");
 let redoBrief = null;
 $("#bredo").onclick = async () => {
-  if (S.captions) return captionsAgain(false);
+  if (S.captions) return captionsAgain(true);
   try { redoBrief = briefForm($("#redobrief"), await api("/api/prefs"), S.brief); $("#redobox").showModal(); }
   catch (e) { showBanner(e.message, true); }
 };
@@ -842,7 +887,7 @@ $("#redono").onclick = () => $("#redobox").close();
 $("#redoyes").onclick = () => { $("#redobox").close(); mutate("/redo", { brief: redoBrief.value() }); };
 $("#bfinish").onclick = () => mutate("/finish");
 $("#hooks").onclick = e => { const h = e.target.dataset.hook; if (h) mutate("/hook", { text: h }); };
-$("#pace").onchange = e => mutate("/pace", { pace: e.target.value });
+$("#pacebox").addEventListener("change", e => { e.stopPropagation(); mutate("/pace", { pace: e.target.dataset.v }); });
 $("#look").addEventListener("click", e => { const k = e.target.closest("[data-look]"); if (k) mutate("/look", { style: k.dataset.look }); const t = e.target.closest("[data-font]"); if (t) mutate("/look", { font: t.dataset.font }); });
 fontsReady.then(() => { if (S) renderLook(); });
 $("#echo").addEventListener("change", async e => {
@@ -867,7 +912,7 @@ document.addEventListener("click", e => {
 
 $("#srt").onclick = () => { location.href = `/api/jobs/${encodeURIComponent(JOB)}/download/srt`; };
 $("#cleanup").onclick = async () => {
-  if (!confirm("Delete all videos for this job (proxies, previews, final)? The small edit files are kept. This can't be undone.")) return;
+  if (!await ask("The clips, previews and the finished video are deleted. Only the small edit files stay, so it can't be rendered again.", { title: "Delete the media?", ok: "Delete media", danger: true })) return;
   closeMedia();
   try {
     const r = await api(`/api/jobs/${encodeURIComponent(JOB)}/cleanup`, { json: {} });
@@ -875,9 +920,9 @@ $("#cleanup").onclick = async () => {
   } catch (e) { showBanner(e.message, true); }
 };
 $("#del").onclick = async () => {
-  if (!confirm("Delete this video and all its files, including the finished video and the edit history? This can't be undone.")) return;
+  if (!await ask("All its files go, including the finished video and the edit history. This can't be undone.", { title: "Delete this video?", ok: "Delete", danger: true })) return;
   closeMedia();
-  try { await api(`/api/jobs/${encodeURIComponent(JOB)}`, { method: "DELETE" }); location.href = "/"; }
+  try { await api(`/api/jobs/${encodeURIComponent(JOB)}`, { method: "DELETE" }); location.href = "/videos"; }
   catch (e) { showBanner(e.message, true); }
 };
 
@@ -886,7 +931,10 @@ function log(kind, text) {
   const div = document.createElement("div");
   div.className = "msg " + kind; div.textContent = text;
   $("#log").appendChild(div); $("#log").scrollTop = 1e9;
+  $("#p-ai").classList.add("has");
 }
+const talk = open => { $("#p-ai").classList.toggle("open", open); $("#log").scrollTop = 1e9; };
+$("#aimore").onclick = () => talk(true); $("#ailess").onclick = () => talk(false);
 let chatShown = false;
 function renderChat() {  // earlier messages, once after a page load
   if (chatShown || !S.chat) return;
@@ -897,7 +945,7 @@ async function sendPrompt(text = "", everywhere = false) {
   chatShown = true;
   const prompt = text || $("#prompt").value.trim();
   if (!prompt || busy) return;
-  log("you", prompt);
+  log("you", prompt); talk(true);
   if (!text) $("#prompt").value = "";
   $("#send").disabled = true; $("#send").textContent = "Thinking…";
   const t0 = Date.now(), tick = setInterval(() => { $("#send").textContent = `Thinking… ${Math.round((Date.now() - t0) / 1000)}s`; }, 1000);
@@ -947,8 +995,8 @@ function tick() {
       const el = tbox.querySelector(`.w[data-id="${id}"]`);
       el?.classList.add("now");
       if (el && !video.paused) {
-        const r = el.getBoundingClientRect();
-        if (r.top < 120 || r.bottom > innerHeight - 40) el.scrollIntoView({ block: "center", behavior: "smooth" });
+        const r = el.getBoundingClientRect(), b = tbox.getBoundingClientRect();
+        if (r.top < Math.max(b.top, 0) + 30 || r.bottom > Math.min(b.bottom, innerHeight) - 30) el.scrollIntoView({ block: "center", behavior: "smooth" });
       }
     }
     nowId = id;
@@ -961,4 +1009,7 @@ video.addEventListener("play", () => requestAnimationFrame(loop));
 video.addEventListener("timeupdate", tick);
 video.addEventListener("seeked", tick);
 
+let etabWas = null;
+try { etabWas = sessionStorage.getItem("etab"); } catch { /* private window */ }
+etab(etabWas && $(`[data-etab="${etabWas}"]`) ? etabWas : "captions");
 load();

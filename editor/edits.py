@@ -738,7 +738,7 @@ def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
         elif mood is not None or next_track:
             if not library:
                 raise EditError("The music library is empty - add tracks to the music folder "
-                                "or on the home page.")
+                                "or on the Music page.")
             picked = music_mod.pick(mood if mood is not None else m.mood, m.energy, length,
                                     exclude=m.track if next_track else None)
             if picked is None:

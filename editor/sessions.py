@@ -15,7 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from editor import agy, ff, ingest, llm
+from editor import agy, ff, ingest, library, llm
 from editor.brief import Brief
 from editor.config import settings
 from editor.job import Job
@@ -310,6 +310,7 @@ def make_clip(session: Job, topic_id: str) -> Job:
     words = session.load("transcript.json", Transcript)
     by_id = {w.id: w for w in words.words}
     child = Job.create(t.title)
+    library.rename(child, t.title)
     b = s.request.brief
     child.save("brief.json", b.model_copy(update={
         "length": "target" if t.target else "tighten", "target_s": t.target or b.target_s,

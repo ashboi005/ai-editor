@@ -4,72 +4,122 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shorts Editor</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/editor.ico">
+  <link rel="stylesheet" href="/static/app.css?v=2">
 </head>
-<body>
-  <header class="top">
-    <a href="/" class="brand">Shorts Editor</a>
-    <span class="grow"></span>
-    <span id="disk" class="muted"></span>
-  </header>
+<body class="shell">
+  <aside class="side">
+    <a href="/" class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="1.500" width="14" height="21" rx="3.500"/><rect x="8" y="14" width="8" height="2.600" rx="1.300" class="cap"/></svg>Shorts Editor</a>
+    <a href="/new" class="button primary newbtn" data-nav="new"><svg class="ic"><use href="/static/icons.svg#plus"/></svg><span>New video</span></a>
+    <nav aria-label="Main">
+      <a href="/" data-nav="home"><svg class="ic"><use href="/static/icons.svg#home"/></svg><span>Home</span></a>
+      <a href="/videos" data-nav="videos"><svg class="ic"><use href="/static/icons.svg#film"/></svg><span>Videos</span></a>
+      <a href="/music" data-nav="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Music</span></a>
+    </nav>
+    <span id="disk" class="muted small"></span>
+  </aside>
+  <main class="page">
 
-  <main class="home">
-    <section class="card" id="new">
-      <h2>New Short</h2>
-      <div class="modes" role="radiogroup" aria-label="What to make">
-        <button type="button" class="mode on" data-mode="one" role="radio" aria-checked="true"><b>One video</b><small>Your takes and screenshots become one Short</small></button>
-        <button type="button" class="mode" data-mode="clips" role="radio" aria-checked="false"><b>Clips from a long recording</b><small>The AI finds topics in a Discord call or stream and makes a Short from each</small></button>
-        <button type="button" class="mode" data-mode="captions" role="radio" aria-checked="false"><b>Just add captions</b><small>Your finished video stays as it is and gets captions in Hinglish, Hindi or English</small></button>
-      </div>
-      <div id="drop" class="drop">
-        <span id="droptext">Drop talking clips, screen recordings and screenshots here, or</span>
-        <label class="link">browse<input type="file" id="pick" multiple accept="video/*,image/*" hidden></label>
-        <div class="hint" id="drophint">Talking clips are joined in the order listed. Role "auto" detects speech.</div>
-      </div>
-      <ol id="files" class="files"></ol>
-      <div id="picsbox">
-        <label id="picsdrop" class="drop small"><b>Images and b-roll for the AI to choose from</b> (optional). Drop them all here, or <span class="link">browse</span><input type="file" id="picspick" multiple accept="image/*,video/*" hidden></label>
-        <div id="pics" class="pool"></div>
-      </div>
-      <div class="row">
-        <input id="name" placeholder="Name (optional)">
-        <label class="check" id="usellmbox"><input type="checkbox" id="usellm" checked> Use AI (cuts, captions, images)</label>
-      </div>
-      <div id="captionsform" class="brief" hidden></div>
-      <div class="brief" id="briefbox">
-        <div class="tbar"><h3>How should it be edited?</h3>
-          <span class="row">
-            <select id="preset" title="Start from a saved set of choices"></select>
-            <button id="psave" title="Save these choices under a name">Save as preset</button>
-            <button id="pdel" class="danger" title="Delete this preset" hidden>Delete</button>
-            <button id="pdefault" title="Start with these choices every time">Make default</button>
-          </span></div>
-        <div id="suggest"></div>
-        <div id="clipsform" hidden></div>
-        <div id="brief"></div>
-      </div>
-      <button id="go" class="primary" disabled>Upload &amp; edit</button>
-      <div id="prog" class="progress" hidden><div></div><span></span></div>
+    <section class="view" id="v-home" hidden>
+      <h1>What are we making?</h1>
       <div id="keys" class="warn" hidden></div>
-    </section>
-
-    <section>
-      <h2>Videos</h2>
-      <div id="jobs" class="jobs"></div>
-    </section>
-
-    <section class="card" id="library">
-      <div class="tbar">
-        <h2>Music library</h2>
-        <label class="button" title="Add royalty-free tracks (mp3, m4a, wav...)">Add tracks<input type="file" id="mupload" multiple accept="audio/*" hidden></label>
+      <div class="doors">
+        <a class="door go" href="/new"><b>Make a new video</b><span>From a take, a long recording, or a video you already finished</span>
+          <svg class="ic"><use href="/static/icons.svg#next"/></svg></a>
+        <a class="door" href="/videos"><b>Open your videos</b><span id="doorcount">Everything you made so far</span>
+          <svg class="ic"><use href="/static/icons.svg#next"/></svg></a>
       </div>
-      <div class="hint">Moods are what the AI picks from. Use a few simple ones (hype, chill, tech, dramatic...). Only add music you're allowed to use, e.g. the YouTube Audio Library.</div>
+      <div id="suggest"></div>
+      <section id="nowbox" hidden><h2>Being worked on</h2><div id="now" class="rows"></div></section>
+      <section id="recentbox"><div class="head"><h2>Recent</h2><a href="/videos">All videos</a></div><div id="recent" class="grid"></div></section>
+    </section>
+
+    <section class="view" id="v-new" hidden>
+      <div id="types">
+        <h1>New video</h1>
+        <p class="lead">What do you have?</p>
+        <div class="types">
+          <button type="button" class="type" data-mode="one">
+            <svg viewBox="0 0 160 96" aria-hidden="true"><rect x="8" y="14" width="34" height="20" rx="4"/><rect x="8" y="40" width="34" height="20" rx="4"/><rect x="8" y="66" width="34" height="20" rx="4"/><path d="M54 48h32m-8-7 8 7-8 7"/><rect x="104" y="8" width="45" height="80" rx="7" class="lit"/><rect x="114" y="64" width="25" height="6" rx="3" class="cap"/></svg>
+            <b>Clips of me talking</b><span>One or more takes, with screenshots if you like. They become one Short.</span></button>
+          <button type="button" class="type" data-mode="clips">
+            <svg viewBox="0 0 160 96" aria-hidden="true"><rect x="8" y="10" width="144" height="18" rx="4"/><rect x="24" y="10" width="20" height="18" class="cap"/><rect x="72" y="10" width="26" height="18" class="cap"/><rect x="124" y="10" width="14" height="18" class="cap"/><path d="M34 34v8M85 34v8M131 34v8"/><rect x="20" y="46" width="26" height="44" rx="5" class="lit"/><rect x="72" y="46" width="26" height="44" rx="5" class="lit"/><rect x="118" y="46" width="26" height="44" rx="5" class="lit"/></svg>
+            <b>A long recording</b><span>A Discord call or a stream. The AI finds the topics and makes a Short from each.</span></button>
+          <button type="button" class="type" data-mode="captions">
+            <svg viewBox="0 0 160 96" aria-hidden="true"><rect x="56" y="6" width="48" height="84" rx="7" class="lit"/><rect x="63" y="62" width="10" height="6" rx="3" class="txt"/><rect x="75" y="62" width="12" height="6" rx="3" class="cap"/><rect x="89" y="62" width="8" height="6" rx="3" class="txt"/></svg>
+            <b>A finished video</b><span>Nothing is cut or changed. It only gets captions, in Hinglish, Hindi or English.</span></button>
+        </div>
+      </div>
+
+      <div id="wiz" hidden>
+        <div class="wizhead"><button type="button" class="iconbtn" id="wizback" aria-label="Choose something else"><svg class="ic"><use href="/static/icons.svg#back"/></svg></button><h1 id="wiztitle"></h1></div>
+        <ol id="steps" class="steps"></ol>
+        <div class="stepbox">
+          <section data-step="files">
+            <h2 id="fileshead"></h2><p class="lead" id="drophint"></p>
+            <label id="drop" class="drop"><svg class="ic"><use href="/static/icons.svg#up"/></svg><b id="droptext"></b><span>or drop them here</span><input type="file" id="pick" multiple accept="video/*,image/*" hidden></label>
+            <ol id="files" class="files"></ol>
+          </section>
+          <section data-step="topics" hidden>
+            <h2>Which clips do you want?</h2><p class="lead">Name topics you remember, or let the AI find the best ones.</p>
+            <div id="clipsform"></div>
+          </section>
+          <section data-step="edit" hidden>
+            <div class="head"><h2>Cut and captions</h2>
+              <span class="row wrap"><label class="chk">Start from <select id="preset" title="A saved set of choices"></select></label><button type="button" id="pdel" class="quiet" title="Delete this preset" hidden>Delete</button></span></div>
+            <div class="two"><div><h3>Cut</h3><div data-p="cut"></div></div><div><h3>Captions</h3><div data-p="captions"></div></div></div>
+          </section>
+          <section data-step="visuals" hidden>
+            <h2>Pictures and music</h2><p class="lead">How much should happen on screen?</p>
+            <div data-p="visuals"></div>
+          </section>
+          <section data-step="pool" hidden>
+            <h2>Your own images and b-roll</h2><p class="lead">Optional. The AI uses these first where they fit, before it searches the web. You can add more later.</p>
+            <label id="picsdrop" class="drop"><svg class="ic"><use href="/static/icons.svg#image"/></svg><b>Choose images and videos</b><span>or drop them here, all at once</span><input type="file" id="picspick" multiple accept="image/*,video/*" hidden></label>
+            <div id="pics" class="pool"></div>
+          </section>
+          <section data-step="caplook" hidden>
+            <h2>Language and style</h2><div id="captionsform"></div>
+          </section>
+          <section data-step="final" hidden>
+            <h2 id="finalhead">Anything the AI should know?</h2><p class="lead" id="finallead"></p>
+            <div class="two">
+              <div><div data-p="prompt" data-for="brief"></div><div id="capnote" hidden></div>
+                <label class="field"><span>Name of the video</span><input id="name" maxlength="80" placeholder="Taken from the file if you leave it empty"></label>
+                <label class="check" id="usellmbox"><input type="checkbox" id="usellm" checked><span>Use AI<small>For the cut, captions and images. Off: only pauses, fillers and retakes are cut.</small></span></label></div>
+              <div><h3>Your choices</h3><dl id="summary"></dl>
+                <div class="row wrap" id="saves"><button type="button" id="pdefault" class="quiet" title="Start with these choices every time">Always start with these</button><button type="button" id="psave" class="quiet" title="Save these choices under a name">Save as preset</button></div></div>
+            </div>
+          </section>
+        </div>
+        <div class="wizfoot">
+          <div id="prog" class="progress" hidden><div></div><span role="status"></span></div>
+          <button type="button" id="prev">Back</button><span class="grow"></span>
+          <button type="button" id="skip" class="quiet">Use my usual choices</button>
+          <button type="button" id="next" class="primary">Next</button>
+          <button type="button" id="go" class="primary" hidden></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="v-videos" hidden>
+      <div class="head"><h1>Videos</h1><label class="search"><svg class="ic"><use href="/static/icons.svg#search"/></svg><input id="q" type="search" placeholder="Search by name" aria-label="Search by name"></label></div>
+      <div id="shows" class="filters" role="group" aria-label="Show"></div>
+      <div id="list" class="grid"></div>
+      <nav id="pager" class="pager" aria-label="Pages" hidden></nav>
+    </section>
+
+    <section class="view" id="v-music" hidden>
+      <div class="head"><h1>Music</h1><label class="button primary"><svg class="ic"><use href="/static/icons.svg#plus"/></svg>Add songs<input type="file" id="mupload" multiple accept="audio/*" hidden></label></div>
+      <p class="lead">The AI picks a song by its mood and energy. Only add music you're allowed to use, for example from the YouTube Audio Library.</p>
       <datalist id="moodlist"></datalist>
-      <div id="tracks"></div>
+      <div id="mstate" class="muted"></div>
+      <div id="tracks" class="rows"></div>
     </section>
   </main>
 
-  <script src="/static/common.js"></script>
-  <script src="/static/index.js"></script>
+  <script src="/static/common.js?v=2"></script>
+  <script src="/static/new.js?v=2"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

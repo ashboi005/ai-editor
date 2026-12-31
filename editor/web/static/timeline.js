@@ -74,7 +74,7 @@ const TL = (() => {
       syncMusic(true); button(); requestAnimationFrame(loop);
     }
     function pause() { playing = false; listen = null; A.pause(); B.pause(); B.muted = A.muted = false; M.pause(); music.pause(); button(); }
-    function button() { $("#tlplay").textContent = playing ? "⏸" : "▶"; $("#tlplay").title = playing ? "Pause (Space)" : "Play (Space)"; }
+    function button() { $("#tlplay").innerHTML = icon(playing ? "pause" : "play"); $("#tlplay").setAttribute("aria-label", playing ? "Pause" : "Play"); $("#tlplay").title = playing ? "Pause (Space)" : "Play (Space)"; }
     function loop() { step(); if (playing) requestAnimationFrame(loop); }
     function step() {
       if (!playing || !D) return;
@@ -474,7 +474,7 @@ const TL = (() => {
       h = g.joint ? `<h4>Split</h4><p class="muted">Delete the piece on either side, or join them again.</p><button data-do="join">Join</button>`
         : `<h4>Cut out here <span class="muted">${secs(g.e - g.s)}</span></h4>
         <p class="said">${ws.length ? `“${esc(say(ws, 40))}”` : "Only a pause, no words."}</p>${why ? `<p class="muted small">AI cut it: ${esc(why)}</p>` : ""}
-        <div class="row wrap"><button data-do="back" class="primary">Bring it back (R)</button><button data-do="hear">▶ Hear it</button></div>
+        <div class="row wrap"><button data-do="back" class="primary">Bring it back (R)</button><button data-do="hear">${icon("play")} Hear it</button></div>
         <p class="muted small">To bring back only some of it, drag the edge of the piece next to it.</p>`;
     } else if (p.type === "seg") {
       const s = S.segments.find(x => x.id === p.id);
@@ -727,7 +727,7 @@ const TL = (() => {
 
   // ================================================================ switching modes
   // The panels are the same ones as in transcript mode; they just move over here.
-  const DOCK = [["#p-people", "#dockpeople"], ["#p-look", "#dockcaps"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
+  const DOCK = [["#p-people", "#dockpeople"], ["#p-look", "#dockcaps"], ["#p-pace", "#dockcaps"], ["#p-pool", "#dockmedia"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
   const home = new Map();
   function show(v, first = false) {
     if (v === on) return;

@@ -4,42 +4,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Clips</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/editor.ico">
+  <link rel="stylesheet" href="/static/app.css?v=2">
 </head>
-<body>
-  <header class="top">
-    <a href="/">← Videos</a>
-    <b id="title"></b>
-    <span id="pill" class="pill"></span>
-    <span class="grow"></span>
-    <span id="disk" class="muted"></span>
-  </header>
-  <main class="home">
-    <section class="card">
-      <h2>Clips from this recording</h2>
-      <div id="info" class="muted"></div>
+<body class="shell">
+  <aside class="side">
+    <a href="/" class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="1.500" width="14" height="21" rx="3.500"/><rect x="8" y="14" width="8" height="2.600" rx="1.300" class="cap"/></svg>Shorts Editor</a>
+    <a href="/new" class="button primary newbtn" data-nav="new"><svg class="ic"><use href="/static/icons.svg#plus"/></svg><span>New video</span></a>
+    <nav aria-label="Main">
+      <a href="/" data-nav="home"><svg class="ic"><use href="/static/icons.svg#home"/></svg><span>Home</span></a>
+      <a href="/videos" data-nav="videos"><svg class="ic"><use href="/static/icons.svg#film"/></svg><span>Videos</span></a>
+      <a href="/music" data-nav="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Music</span></a>
+    </nav>
+    <span id="disk" class="muted small"></span>
+  </aside>
+  <main class="page">
+    <section class="view">
+      <div class="head"><h1 id="title"></h1><span id="pill" class="pill"></span><span class="grow"></span>
+        <details class="menu"><summary class="iconbtn" aria-label="More"><svg class="ic"><use href="/static/icons.svg#more"/></svg></summary><div>
+          <button id="cleanup" class="danger" title="Your finished clips stay">Delete the long recording</button>
+          <button id="del" class="danger" title="Your finished clips stay">Remove from the list</button></div></details></div>
+      <p id="info" class="lead"></p>
       <div id="stages"></div>
       <div id="notes"></div>
-      <div id="made" class="topics"></div>
-    </section>
-    <section class="card" id="otherbox" hidden>
-      <h2>Other topics found</h2>
-      <div class="muted">Not made yet. Pick any you like.</div>
-      <div id="others" class="topics"></div>
-    </section>
-    <section class="card" id="morebox" hidden>
-      <h2>Look for more clips</h2>
-      <div class="hint muted">Searches the same recording again. No new upload or transcription.</div>
-      <div class="brief"><div id="clipsform"></div><div id="brief"></div></div>
-      <button id="bfind" class="primary">Find clips</button>
-    </section>
-    <section class="card panel dangerzone">
-      <h3>When you're done</h3>
-      <button id="cleanup" class="danger" title="Your finished clips stay">Delete the long recording</button>
-      <button id="del" class="danger" title="Your finished clips stay">Remove from the list</button>
+      <div class="filters" role="tablist" id="stabs">
+        <button role="tab" data-stab="made">Clips <span></span></button><button role="tab" data-stab="others">Other topics <span></span></button><button role="tab" data-stab="more">Find more</button></div>
+      <div data-spane="made" id="made" class="rows"></div>
+      <div data-spane="others" hidden><p class="muted">Found in the recording, but not made yet.</p><div id="others" class="rows"></div></div>
+      <div data-spane="more" id="morebox" hidden>
+        <p class="muted">Searches the same recording again. Nothing is uploaded or transcribed again.</p>
+        <div id="clipsform"></div><div id="brief"></div>
+        <button id="bfind" class="primary">Find clips</button></div>
     </section>
   </main>
-  <script src="/static/common.js"></script>
-  <script src="/static/session.js"></script>
+  <script src="/static/common.js?v=2"></script>
+  <script src="/static/session.js?v=2"></script>
 </body>
 </html>

@@ -140,7 +140,7 @@ In translated lines the words share the line's time, so the highlighted word is 
 - **Delete** in a video's "…" menu (on the Videos page or in the editor) removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
 - **Delete media** on a video's page only removes the big files and keeps the edit history. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.
 
-**Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts.
+**Audio sync:** if you record your face cam and a screen recording at the same time (mic on in both), the app matches their audio. The screen recording becomes b-roll in sync with your cuts. The same works for an AI version of part of your take (a character swap, say) as long as it keeps the original sound.
 
 ## Timeline
 

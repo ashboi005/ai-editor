@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 RATE = 8000          # decode rate
 HOP = 80             # 10 ms envelope frames
 MIN_OVERLAP_S = 3.0
+SHORT_PENALTY = 1.6  # taken off the score, divided by the seconds of overlap
 MIN_DYNAMICS = 0.25  # std of the log-energy envelope; speech is ~0.8-1.5
 
 
@@ -42,20 +43,32 @@ def envelope(path: Path) -> np.ndarray:
 
 
 def find_offset(a: np.ndarray, b: np.ndarray, fps: float = RATE / HOP) -> tuple[float, float]:
-    """(offset seconds, score 0..1) such that b_time = a_time + offset."""
+    """(offset seconds, score up to 1) such that b_time = a_time + offset.
+
+    Each position is scored on the overlapping part alone: against the whole recording's level,
+    any loud stretch would beat the right one for a clip of a few seconds. A short overlap looks
+    alike by chance more easily, so it has to match better."""
     if len(a) == 0 or len(b) == 0:
         return 0.0, 0.0
-    n = len(a) + len(b) - 1
-    size = 1 << (n - 1).bit_length()
-    corr = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)), size)
-    # corr[k] pairs a[i] with b[i - k]; negative k wrap to the end.
-    corr = np.concatenate([corr[-(len(b) - 1):], corr[:len(a)]]) if len(b) > 1 else corr[:len(a)]
+    size = 1 << (len(a) + len(b) - 2).bit_length()
+
+    def corr(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Sum of x[i] * y[i - lag] for every lag from -(len(b) - 1) to len(a) - 1."""
+        c = np.fft.irfft(np.fft.rfft(x, size) * np.conj(np.fft.rfft(y, size)), size)
+        return np.concatenate([c[size - (len(b) - 1):], c[:len(a)]])
+
     lags = np.arange(-(len(b) - 1), len(a))
     overlap = np.minimum(len(a), lags + len(b)) - np.maximum(0, lags)
     valid = overlap >= MIN_OVERLAP_S * fps
     if not valid.any():
         return 0.0, 0.0
-    score = np.where(valid, corr / np.maximum(overlap, 1), -np.inf)
+    n, ones_a, ones_b = np.maximum(overlap, 1), np.ones(len(a)), np.ones(len(b))
+    mean_a, mean_b = corr(a, ones_b) / n, corr(ones_a, b) / n
+    var_a = corr(a * a, ones_b) / n - mean_a ** 2
+    var_b = corr(ones_a, b * b) / n - mean_b ** 2
+    spread = np.sqrt(np.maximum(var_a, MIN_DYNAMICS ** 2) * np.maximum(var_b, MIN_DYNAMICS ** 2))
+    match = (corr(a, b) / n - mean_a * mean_b) / spread
+    score = np.where(valid, match - SHORT_PENALTY * fps / n, -np.inf)
     k = int(np.argmax(score))
     # a[i] matches b[i - lag] -> b_time = a_time - lag
     return float(-lags[k] / fps), float(score[k])

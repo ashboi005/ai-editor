@@ -57,6 +57,19 @@ def test_offset_found_and_unrelated_rejected(pair):
     assert low < 0.4
 
 
+def test_short_clip_lands_on_its_own_moment_not_a_louder_one():
+    """An AI character swap of the first seconds keeps their sound; louder speech comes later."""
+    rng = np.random.default_rng(4)
+    a = np.convolve(rng.normal(0, 1, 9000), np.ones(12) / 12, "same")
+    a[:3000] = a[:3000] * 0.7 - 0.5
+    a[3000:] += 0.5
+    a = (a - a.mean()) / a.std()
+    for start in (0, 240, 1500, 6000):
+        b = a[start:start + 600]
+        off, score = sync.find_offset(a, (b - b.mean()) / b.std())
+        assert off == pytest.approx(-start / 100, abs=0.02) and score > 0.7
+
+
 def test_duplicate_recording_becomes_synced_broll_and_renders(pair, tmp_path, monkeypatch):
     monkeypatch.setenv("EDITOR_JOBS_DIR", str(tmp_path / "jobs"))
     monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path / "music"))

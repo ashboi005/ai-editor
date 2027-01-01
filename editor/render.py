@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from editor import cards, dereverb, faces, ff, loudness, people
+from editor import cards, dereverb, faces, ff, loudness, people, sfx
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
@@ -326,15 +326,15 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
     else:
         g.add(f"[{cur}]format=yuv420p[vout]")
 
-    # ---- audio: voice + ducked music ---------------------------------------------------
+    # ---- audio: voice + ducked music + sound effects ---------------------------------------------------
     lufs = settings().video.target_lufs
-    voice = "ac"
+    voice, effects = "ac", sfx.placed(plan)
+    # Real levels, not assumed ones: the voice as recorded, and the part of the song in use.
+    spoken = loudness.voice_level(job, clips, plan.ranges) if effects or (music and plan.music and plan.music.enabled) else None
     if music and plan.music and plan.music.enabled:
         path, track_lufs = music
         mi = g.inp("-stream_loop", "-1", "-ss", f"{max(0.0, plan.music.offset):.3f}",
                    "-t", f"{length:.3f}", "-i", path.as_posix())
-        # Real levels, not assumed ones: the voice as recorded, and the part of the song in use.
-        spoken = loudness.voice_level(job, clips, plan.ranges)
         voice_gain = max(-12.0, min(18.0, lufs - spoken)) if spoken is not None else 0.0
         try:
             track_lufs = music_mod.section_lufs(path, max(0.0, plan.music.offset), length)
@@ -348,6 +348,16 @@ def build_graph(job: Job, clips: list[Clip], plan: EditPlan, words: list[Word], 
         g.add("[mus][vo1]sidechaincompress=threshold=0.06:ratio=1.6:attack=20:release=400[duck]")
         g.add("[vo2][duck]amix=inputs=2:duration=first:normalize=0[mix]")
         voice = "mix"
+    if effects:
+        loud = spoken + (voice_gain if voice == "mix" else 0.0) if spoken is not None else lufs
+        labels = []
+        for p in effects:
+            si, lab = g.inp("-i", p.path.as_posix()), g.label("fx")
+            g.add(f"[{si}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start={p.skip:.4f}:duration={p.length:.4f},"
+                  f"asetpts=PTS-STARTPTS,volume={sfx.gain(p, loud):.2f}dB,adelay={round(p.start * 48000)}S:all=1[{lab}]")
+            labels.append(lab)
+        g.add(f"[{voice}]{''.join(f'[{x}]' for x in labels)}amix=inputs={len(labels) + 1}:duration=first:normalize=0[sfx]")
+        voice = "sfx"
     g.add(f"[{voice}]atrim=duration={length:.4f},loudnorm=I={lufs}:TP=-1.5:LRA=11,"
           f"aresample=48000,atrim=duration={length:.4f}[aout]")
     return g

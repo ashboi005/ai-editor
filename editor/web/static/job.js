@@ -173,6 +173,7 @@ function render() {
   renderPool();
   renderOverlays();
   renderMusic();
+  renderSounds();
   renderReview();
   renderChat();
   $("#bexport").disabled = !ready || BUSY.has(st);
@@ -206,7 +207,8 @@ function renderCheck() {
   if (on) $("#cutinfo").textContent = d ? `${fmtTime(d.seconds_before)} → ${fmtTime(S.plan.duration)}. ${d.summary}` : `${fmtTime(S.plan.duration)} long.`;
 }
 
-function renderClips() {
+function renderClips(again) {
+  if (again) fill($("#clips"), "");
   if (!S.clips) { fill($("#clips"), '<div class="muted">Processing…</div>'); return; }
   fill($("#clips"), S.clips.filter(c => !c.pool).map(c => {
     const frame = c.role === "still" ? "" : `
@@ -215,13 +217,28 @@ function renderClips() {
         <option value="fitblur" ${c.frame === "fitblur" ? "selected" : ""}>Fit + blur</option>
         ${c.role === "talk" && S.people ? `<option value="speaker" ${c.frame === "speaker" ? "selected" : ""}>Follow who's talking</option>` : ""}
       </select>`;
+    const how = S.framing?.[c.id], even = c.role !== "talk" || !S.framing ? "" : `<label class="csub reframe">Size of you in it ${reframeSelect(c.id, how?.kind)}
+      ${how?.soft ? `<span>Up to ${how.closest.toFixed(1)}× closer, so parts can look a bit soft.</span>` : ""}</label>`;
     const roleName = { talk: "talking", broll: "b-roll", still: "screenshot" }[c.role] || c.role;
     return `<div class="clip">
       <span class="cname" title="${esc(c.name)}"><span class="badge">${esc(c.id)}</span>${esc(c.name)}</span>${frame}
-      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}${c.sync_to ? ` · in sync with ${esc(c.sync_to)} (${c.sync_offset > 0 ? "+" : ""}${c.sync_offset}s)` : ""}</span>
+      <span class="csub">${roleName} · ${c.landscape ? "landscape" : "portrait"}${c.role === "still" ? "" : " · " + fmtTime(c.duration)}${c.note ? " · " + esc(c.note) : ""}${c.sync_to ? ` · in sync with ${esc(c.sync_to)} (${c.sync_offset > 0 ? "+" : ""}${c.sync_offset}s)` : ""}</span>${even}
     </div>`;
-  }).join(""));
+  }).join("") + (S.framing && S.clips.filter(c => c.role === "talk").length > 1 ? `<label class="clip reframe"><span>All of them at once</span>${reframeSelect("", "pick")}</label>` : ""));
 }
+// One framing for a whole clip: the face stays equally big and in one place.
+const REFRAMES = [["off", "As recorded"], ["even", "Even, least zoom"], ["body", "Even, down to the lap"], ["waist", "Even, from the waist up"], ["head", "Even, head and shoulders"], ["frame", "Like the picture on screen now"], ["box", "Draw the frame…"]];
+const reframeSelect = (clip, now) => `<select data-reframe="${esc(clip)}" title="For when the camera or your chair moved between takes. Crops the clip so that you stay equally big and in the same place. It only changes in pauses.">
+  ${now === "pick" ? '<option value="" selected>Choose…</option>' : ""}${opts(REFRAMES.map(([v, l]) => [v, v === now && ["frame", "box"].includes(v) ? "Even, as you chose" : l]), now || "off")}</select>`;
+$("#clips").addEventListener("change", async e => {
+  const clip = e.target.dataset.reframe, kind = e.target.value;
+  if (clip == null || !kind) return;
+  e.stopPropagation();
+  if (kind === "box") { renderClips(true); TL.drawFraming(clip); return; }
+  e.target.disabled = true;
+  const r = await mutate("/framing", { kind, clip, at: TL.on ? TL.t : video.currentTime });
+  if (!r) renderClips(true);
+});
 
 // ---------------------------------------------------------------- people
 const PEOPLE_COLORS = ["#ffd400", "#5db0ff", "#ff8a5c", "#7ddc8a", "#d99bff", "#ff7fae", "#6fe0d8", "#c9b37a"];
@@ -453,6 +470,33 @@ function renderMusic() {
       ${t.file === m.track && on ? '<span class="tag done">In the video</span>' : `<button data-track="${esc(t.file)}">Use</button>`}</div>`).join("")}</div>`);
   Song.paint();
 }
+
+function renderSounds() {
+  const box = $("#sounds"), lib = S.effects || [], list = S.sounds || [];
+  box.hidden = box.previousElementSibling.hidden = !S.effects;      // an editor from before this needs a restart first
+  if (!S.plan || !S.effects) { fill(box, ""); return; }
+  if (!lib.length) { fill(box, '<div class="muted">No sound effects yet. <a href="/sounds">Add some</a> first.</div>'); return; }
+  const name = f => lib.find(e => e.file === f)?.title || f;
+  fill(box, `${list.length ? `<div class="rows songs">${[...list].sort((a, b) => (a.at ?? 1e9) - (b.at ?? 1e9)).map(s => `<div class="line" data-sound="${esc(s.id)}">${effectButton(s.file)}
+      <button type="button" class="quiet grow" data-soundgo ${s.at == null ? "disabled" : ""} title="Go there"><b>${esc(name(s.file))}</b><small>${s.at == null ? "Its moment is cut out" : "at " + fmtTime(s.at)}</small></button>
+      <select data-soundvol aria-label="How loud">${opts(SOUND_LEVELS.some(([v]) => v === String(s.volume_db)) ? SOUND_LEVELS : [...SOUND_LEVELS, [String(s.volume_db), s.volume_db + " dB"]], String(s.volume_db))}</select>
+      <button type="button" class="iconbtn" data-sounddel title="Remove" aria-label="Remove ${esc(name(s.file))}">${icon("trash")}</button></div>`).join("")}</div>` : '<p class="muted small">None in this video yet.</p>'}
+    <div class="row wrap"><label class="chk">Add where the video is now <select id="soundadd">${opts([["", "Choose…"], ...lib.map(e => [e.file, e.title])], "")}</select></label>
+      <button type="button" id="soundai" title="Looks at what is shown and said, and replaces nothing that is there">Let the AI place them</button></div>`);
+  Song.paint();
+}
+const SOUND_LEVELS = [["-12", "Very quiet"], ["-6", "Quieter"], ["0", "Normal"], ["6", "Louder"]];
+$("#sounds").addEventListener("change", e => {
+  const id = e.target.closest("[data-sound]")?.dataset.sound;
+  if (e.target.id === "soundadd" && e.target.value) mutate("/sounds", { file: e.target.value, at: TL.on ? TL.t : video.currentTime });
+  else if (id && e.target.matches("[data-soundvol]")) mutate(`/sounds/${encodeURIComponent(id)}`, { volume_db: +e.target.value });
+});
+$("#sounds").addEventListener("click", e => {
+  const id = e.target.closest("[data-sound]")?.dataset.sound, s = S.sounds?.find(s => s.id === id);
+  if (e.target.closest("[data-sounddel]")) mutate(`/sounds/${encodeURIComponent(id)}`, null, "DELETE");
+  else if (e.target.closest("[data-soundgo]")) { if (TL.on) TL.revealSound(id); else goTo(Math.max(0, s.at - 0.5)); }
+  else if (e.target.id === "soundai" && !busy) { e.target.disabled = true; e.target.textContent = "Placing them…"; sendPrompt("Put my sound effects into the video where they fit best: on pictures coming in, zooms, punchlines and reveals. Leave the ones that are already there.", true).then(() => { fill($("#sounds"), ""); renderSounds(); }); }
+});
 
 function findUrl(q) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(q || ""); }
 let activeOv = null;   // the image card last clicked: Ctrl+V replaces its picture

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from editor import agy, camera, cast, edits, fonts, history, llm, people, pool, transcribe
+from editor import agy, camera, cast, edits, fonts, history, llm, people, pool, reframe, sfx, transcribe
 from editor import music as music_mod
 from editor.clean import split_phrases
 from editor.config import settings
@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 OPS = ["cut", "restore", "caption", "frame", "hook", "layout", "zoom", "remove_zoom", "remove_layout",
        "add_image", "swap_image", "enlarge_image", "search_image", "remove_image", "move_image", "music", "music_volume", "echo",
+       "add_sound", "remove_sound", "reframe",
        "caption_style", "pace", "show", "who", "name", "pause", "camera", "listen", "unsupported"]
 WORD_OPS = ("cut", "restore", "caption", "frame")
 
@@ -67,6 +68,7 @@ Words:
 - hook: set the on-screen title shown in the first seconds. text = the hook ("" removes it).
 Picture:
 - frame: how a talk clip is framed. target = clip id, text = "fill" (crop) | "fitblur" (whole frame over blur) | "speaker" (cropped to whoever is talking; only when People are listed). Also for b-roll and screenshots shown full screen ("make the gameplay fill the screen" = fill).
+- reframe: keep the speaker equally big and in the same place through a whole clip, for recordings where the camera or the chair moved ("the framing keeps changing", "crop it so my lower half isn't visible", "zoom in for the entire video"). It is a crop for all of the clip, so never use zoom for that. target = clip id | "" (all talking clips, unless one is meant). text = even (only evens it out, as little zoom as possible) | body (down to the lap) | waist (from about the waist up, the usual choice) | head (head and shoulders) | off (as recorded).
 - show: crop the picture to one person while words are spoken, whoever says them ("show Riya's reaction here"). ids = [first, last word id], target = person id | "all" (the whole picture, everyone) | "" (back to normal).
 - camera: camera cuts for the whole call, chosen automatically: the picture stays on whoever talks and now and then cuts to someone reacting or to everyone ("show more reactions", "don't stay on one person the whole time", "only the speaker"). text = none | some | lots. For one certain moment use show instead.
 - who: correct who says words ("this line is Riya, not Kabir"). ids = every word id, target = person id.
@@ -95,7 +97,10 @@ Music:
 - music: text = the exact file name of a track in the music library | a mood from the available list (switch to a track of that mood) | "next" (another track) | "off" | "on". When the user mentions music they added, or a song by name, use its file name.
 - echo: text = "on" = less room echo / reverb in the voice, "off" = the voice as recorded. The music isn't touched.
 - music_volume: text = level in dB under the voice, from -40 (very quiet) to -6 (loud); default is -16. "quieter" = current-4, "louder" = current+4.
-- unsupported: the request needs something not available (changing the order of sentences, sound effects, animations other than zooms, colour grading, footage that isn't among the clips, the sound of b-roll, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
+Sound effects ("Sound effects library" lists them, "Sound effects in the video" those already in it):
+- add_sound: ids = [the word whose beginning it plays on], target = the exact file name, text = louder or quieter than usual in dB ("" = as usual, "-6" = quieter). Asked to put them in where they fit: on pictures coming in, zooms, punchlines and reveals, about one every 8 s, going by what each one is for, never two within 1.5 s. If the one that's asked for isn't in the library, use unsupported and say it can be added on the Sounds page.
+- remove_sound: target = sound id (e1, e2...).
+- unsupported: the request needs something not available (changing the order of sentences, animations other than zooms, colour grading, footage that isn't among the clips, the sound of b-roll, text other than captions/hook). text = short explanation. Don't approximate it with other ops.
 
 Takes: creators record the same line several times. "Lines as recorded" lists everything that was said in recording order, including lines that are CUT, so takes of one line sit near each other with similar wording. For "keep the second take instead of the third":
 1. Find all takes of that line (count only real attempts, in recorded order; broken-off ones and "sorry"/"cancel"/"retake" remarks are not good takes, but the creator may count them, so go by their description).
@@ -169,6 +174,7 @@ def _context(job: Job) -> str:
     m = plan.music
     music_line = (f"{'on' if m.enabled else 'off'}, track={m.track}, mood={m.mood}, volume={m.volume_db:g} dB"
                   if m else "off")
+    sound_lines = "\n".join(f"{p.sound.id}: {p.effect.file} at t={p.at:.1f}" for p in sfx.placed(plan)) or "(none)"
     library = "\n".join(f"- {t.file} (mood {t.mood}, energy {t.energy}, {t.duration:.0f}s)"
                         for t in music_mod.refresh()[:60]) or "(empty)"
     word_lines = "\n".join(
@@ -186,7 +192,8 @@ def _context(job: Job) -> str:
     take_lines = "\n".join(lines)
     return (f"Clips:\n{clip_lines}\n\nPeople:\n{folk}\n\nLayouts:\n{seg_lines}\n\nImage cards:\n{ov_lines}\n\n"
             f"Music: {music_line}\nAvailable music moods: {', '.join(music_mod.moods()) or '(library empty)'}\n"
-            f"Music library:\n{library}\n\n"
+            f"Music library:\n{library}\n\nSound effects library:\n{sfx.listing() or '(empty)'}\n"
+            f"Sound effects in the video:\n{sound_lines}\n\n"
             f"{_look_line(plan.look)}\nPace: {plan.pace}\nEcho reduction: {'on' if plan.dry else 'off'}\n"
             f"Hook text: {plan.hook_text or '(none)'}\n\nLines as recorded:\n{take_lines}\n\n"
             f"Transcript:\n{word_lines}")
@@ -265,6 +272,13 @@ def validate(ops: list[dict], word_ids: set[int], clip_ids: set[str], *,
             good.append({"op": kind, "text": text.lower()})
         elif kind == "echo" and text.lower() in ("on", "off"):
             good.append({"op": kind, "text": text.lower()})
+        elif kind == "add_sound" and ids and (effect := sfx.find(target)):
+            m = re.search(r"-?\d+(\.\d+)?", text)
+            good.append({"op": kind, "ids": ids[:1], "target": effect.file, "text": m.group() if m else ""})
+        elif kind == "remove_sound" and target:
+            good.append({"op": kind, "target": target})
+        elif kind == "reframe" and text.lower() in ("off", "even", *reframe.PRESETS) and (not target or target in clip_ids):
+            good.append({"op": kind, "target": target, "text": text.lower()})
         elif kind in ("music", "music_volume") and text:
             good.append({"op": kind, "text": text})
         elif kind == "unsupported":
@@ -393,6 +407,12 @@ def _apply_one(job: Job, op: dict) -> list[str] | None:
             edits.set_music(job, track=track.file)
         else:
             edits.set_music(job, mood=text)
+    elif kind == "add_sound":
+        edits.add_sound(job, target, word=op["ids"][0], volume_db=float(text or 0))
+    elif kind == "remove_sound":
+        edits.remove_sound(job, target)
+    elif kind == "reframe":
+        edits.set_framing(job, text, clip_id=target)
     elif kind == "music_volume":
         plan = job.load("plan.json", EditPlan)
         current = plan.music.volume_db if plan.music else -16.0

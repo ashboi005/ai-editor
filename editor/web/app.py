@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from editor import camera, cast, edits, export, fonts, library, llm, pool, purge, sessions, subtitles, timeview
+from editor import camera, cast, edits, export, fonts, library, llm, pool, purge, sessions, sfx, subtitles, timeview
 from editor import music as music_mod
 from editor.ai_edit import ai_edit
 from editor import brief as briefs
@@ -242,6 +242,25 @@ class MusicBody(BaseModel):
     next: bool = False
 
 
+class EffectBody(BaseModel):
+    title: str | None = None
+    about: str | None = None
+
+
+class SoundBody(BaseModel):
+    file: str | None = None
+    at: float | None = None          # second of the video
+    word: int | None = None
+    volume_db: float | None = None
+
+
+class FramingBody(BaseModel):
+    kind: str
+    clip: str = ""                   # "" = all talking clips
+    at: float | None = None
+    box: list[float] | None = None
+
+
 # ---- helpers -------------------------------------------------------------------------
 def get_job(job_id: str) -> Job:
     if not JOB_ID.match(job_id):
@@ -406,6 +425,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     @app.get("/new")
     @app.get("/videos")
     @app.get("/music")
+    @app.get("/sounds")
     def index():        # one page that shows the part its address asks for
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -417,6 +437,7 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     app.mount("/static", PageFiles(directory=STATIC), name="static")
     app.mount("/jobs", StaticFiles(directory=jobs_root()), name="jobs")
     app.mount("/music", StaticFiles(directory=music_mod.music_dir()), name="music")
+    app.mount("/sounds", StaticFiles(directory=sfx.folder()), name="sounds")
 
     # ---- API -----------------------------------------------------------------------
     @app.get("/api/fonts")
@@ -480,6 +501,56 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
                 while chunk := await f.read(4 * 1024 * 1024):
                     out.write(chunk)
         return {"tracks": len(music_mod.scan(progress=lambda m: None))}
+
+    # ---- sound effects library -----------------------------------------------------------
+    def effects_state(notes: list[str] = ()) -> dict:
+        items, bad = sfx.refresh()
+        return {"sounds": [e.model_dump() for e in items], "notes": [*notes, *bad], "starter": list(sfx.STARTER)}
+
+    @app.get("/api/sounds")
+    def effects():
+        return effects_state()
+
+    @app.post("/api/sounds/upload")
+    async def effects_upload(files: list[UploadFile] = File(...)):
+        notes, root = [], sfx.folder()
+        for f in files:
+            name = SAFE_NAME.sub("_", Path(f.filename or "sound").name)[-100:]
+            if Path(name).suffix.lower() not in music_mod.AUDIO_EXT:
+                notes.append(f"{name}: not an audio file.")
+                continue
+            with open(root / name, "wb") as out:
+                while chunk := await f.read(4 * 1024 * 1024):
+                    out.write(chunk)
+            try:
+                sfx.measure(root / name)
+                sfx.replaced(name)
+            except Exception as e:  # noqa: BLE001 - told to the user, and the file doesn't stay
+                (root / name).unlink(missing_ok=True)
+                notes.append(f"{name}: {e if isinstance(e, ValueError) else 'this file cannot be read as sound'}.")
+        return effects_state(notes)
+
+    @app.post("/api/sounds/starter")
+    def effects_starter():
+        sfx.add_starter()
+        return effects_state()
+
+    @app.post("/api/sounds/item")
+    def effects_update(file: str, body: EffectBody):
+        try:
+            return sfx.update(file, title=body.title, about=body.about).model_dump()
+        except KeyError:
+            raise HTTPException(404, "No such sound")
+
+    @app.delete("/api/sounds/item")
+    def effects_delete(file: str):
+        if file not in {e.file for e in sfx.load()}:
+            raise HTTPException(404, "No such sound")
+        try:
+            (sfx.folder() / file).unlink(missing_ok=True)
+        except PermissionError:
+            raise HTTPException(409, "The file is being played or used right now. Stop it, then try again.")
+        return effects_state()
 
     # ---- brief: defaults, presets, suggestions ----------------------------------------
     def prefs_state() -> dict:
@@ -896,6 +967,22 @@ def create_app(worker: Worker | None = None, purge_enabled: bool = True) -> Fast
     def post_music(job_id: str, body: MusicBody):
         return edit(full_edit(job_id), edits.set_music, enabled=body.enabled, mood=body.mood,
                     track=body.track, volume_db=body.volume_db, next_track=body.next)
+
+    @app.post("/api/jobs/{job_id}/sounds")
+    def post_sound(job_id: str, body: SoundBody):
+        return edit(full_edit(job_id), edits.add_sound, body.file or "", at=body.at, word=body.word, volume_db=body.volume_db or 0.0)
+
+    @app.post("/api/jobs/{job_id}/sounds/{sound_id}")
+    def change_sound(job_id: str, sound_id: str, body: SoundBody):
+        return edit(full_edit(job_id), edits.update_sound, sound_id, file=body.file, at=body.at, volume_db=body.volume_db)
+
+    @app.delete("/api/jobs/{job_id}/sounds/{sound_id}")
+    def delete_sound(job_id: str, sound_id: str):
+        return edit(full_edit(job_id), edits.remove_sound, sound_id)
+
+    @app.post("/api/jobs/{job_id}/framing")
+    def post_framing(job_id: str, body: FramingBody):
+        return edit(full_edit(job_id), edits.set_framing, body.kind, clip_id=body.clip, at=body.at, box=body.box)
 
     @app.post("/api/jobs/{job_id}/review")
     def post_review(job_id: str):

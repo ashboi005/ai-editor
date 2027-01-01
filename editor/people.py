@@ -22,11 +22,12 @@ from statistics import median
 
 from pydantic import BaseModel, Field
 
-from editor import ff, llm, timeline
+from editor import faces, ff, llm, timeline
 from editor.config import settings
 from editor.job import Job
 from editor.models import Clip, EditPlan, Role, Segment, Word
 from editor.timeline import Piece, total
+from editor.zoom import SPLIT_TOP
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ SAME_PLACE = 60.0      # ... and this much is fine when the tile went on without
 MAX_BLOWUP = 2.4       # a tile that would have to grow more than this doesn't fill the whole frame
 SMALL_CROP = 1.2       # a tiny tile still loses this much of its sides, so the person in it is bigger
 MAX_PEOPLE = 12
+JUMP_S = 0.7           # an even framing (reframe.py) doesn't change for less than this next to a cut
 THUMB = (24, 12)
 
 Box = tuple[float, float, float, float]      # x, y, width, height as fractions of the clip's picture
@@ -581,6 +583,7 @@ class View:
     """The part of a clip's picture that is shown instead of all of it."""
     box: Box
     face: Box | None = None
+    always: bool = field(default=False, repr=False)      # fills the frame, however much it's blown up (reframe.py)
 
     def crop(self, clip: Clip, w: float, h: float, W: float) -> tuple[tuple[int, int, int, int], str]:
         """Pixels to cut out of the clip for a w x h area of a frame W wide, and how they go in:
@@ -589,7 +592,7 @@ class View:
         x, y = self.box[0] * clip.width, self.box[1] * clip.height
         bw, bh = self.box[2] * clip.width, self.box[3] * clip.height
         fill = max(w / bw, h / bh)
-        k = min(fill, max(MAX_BLOWUP * W / 1080, SMALL_CROP * w / bw))
+        k = fill if self.always else min(fill, max(MAX_BLOWUP * W / 1080, SMALL_CROP * w / bw))
         cw, ch = min(bw, w / k), min(bh, h / k)
         fx, fy = (self.face[0] * clip.width, self.face[1] * clip.height) if self.face else (x + bw / 2, y + bh / 2)
         x, y = min(max(fx - cw / 2, x), x + bw - cw), min(max(fy - ch / 2, y), y + bh - ch)
@@ -721,7 +724,74 @@ def views(job: Job, clips: list[Clip], segments: list[Segment], placed, length: 
 def pieces(job: Job, clips: list[Clip], plan: EditPlan, placed: list, fps: int) -> list[Piece]:
     """timeline.pieces() with the views in it: what every render, preview and export goes by."""
     length = round(total(plan.ranges) * fps) / fps
-    return timeline.pieces(plan.ranges, plan.segments, placed, fps, views(job, clips, plan.segments, placed, length, fps))
+    shots = views(job, clips, plan.segments, placed, length, fps)
+    if plan.framing:
+        shots = _framed(clips, plan, placed, shots, fps)
+    return _small(job, clips, timeline.pieces(plan.ranges, plan.segments, placed, fps, shots))
+
+
+BUBBLE_FACE = 2.7       # the bubble is this many faces wide
+
+
+def _small(job: Job, clips: list[Clip], ps: list[Piece]) -> list[Piece]:
+    """In a bubble or the half of a split, the middle of the picture often has the chest in it instead
+    of the face: cut out what's around the face."""
+    by_id = {c.id: c for c in clips}
+    for p in ps:
+        lay, clip = p.seg.layout if p.seg and p.seg.media in by_id else "face", by_id.get(p.clip)
+        if lay not in ("bubble", "split") or clip is None or clip.role != Role.talk or (p.view and not p.view.always):
+            continue
+        face = p.view.face if p.view else _usual_face(job, clip, p.src_start, p.src_start + p.duration)
+        if not face:
+            continue
+        fx, fy, fw, fh = face[0] * clip.width, face[1] * clip.height, face[2] * clip.width, face[3] * clip.height
+        shape = 1.0 if lay == "bubble" else 9 / (16 * (1 - SPLIT_TOP))       # width by height
+        w = min(clip.width, clip.height * shape)
+        if lay == "bubble":
+            w = min(w, max(fw * BUBBLE_FACE, w * 0.45))
+        h = w / shape
+        x, y = min(max(0.0, fx - w / 2), clip.width - w), min(max(0.0, fy + fh * 0.12 - h / 2), clip.height - h)
+        p.view = View((x / clip.width, y / clip.height, w / clip.width, h / clip.height), face, always=True)
+    return ps
+
+
+def _usual_face(job: Job, clip: Clip, a: float, b: float) -> Box | None:
+    """Middle and size of the face (fractions of the clip) around a piece of it."""
+    seen = sorted((max(a - t, t - b, 0.0), f) for t, f in faces.track(job, clip))
+    near = [f for d, f in seen if d <= 30][:15]
+    if len(near) < 3:
+        return None
+    x0, y0, x1, y1 = (median(f[i] for f in near) for i in range(4))
+    return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+
+
+def _framed(clips: list[Clip], plan: EditPlan, placed: list, shots: list[Shot], fps: int) -> list[Shot]:
+    """The views with the even framing of a clip (reframe.py) wherever nobody in particular is shown."""
+    by_id, out, acc = {c.id: c for c in clips}, [], 0
+    taken = [(s.start, s.end) for s in shots if s.view]
+    spans = timeline.segment_spans([s for s in plan.segments if s.zoom > 1.001 and s.zoom_at and s.layout == "face"],
+                                   placed, total(plan.ranges), fps)
+    for r in plan.ranges:
+        first, n = acc, round(r.duration * fps)
+        acc += n
+        framing = plan.framing.get(r.clip)
+        if framing is None or not n or r.clip not in by_id:
+            continue
+        marks = [(max(0, round((s.start - r.start) * fps)), min(n, round((s.end - r.start) * fps)), s) for s in framing.steps]
+        marks = [m for m in marks if m[1] > m[0]]
+        # A change right after or before a cut belongs on the cut: one jump instead of two.
+        while len(marks) > 1 and (i := next((i for i, m in enumerate(marks) if m[1] - m[0] < JUMP_S * fps), None)) is not None:
+            j = i + 1 if i + 1 < len(marks) else i - 1
+            marks[j] = (min(marks[i][0], marks[j][0]), max(marks[i][1], marks[j][1]), marks[j][2])
+            del marks[i]
+        for a, b, step in marks:
+            view = View(tuple(step.box), tuple(step.face), always=True)
+            # Where a person is shown, or a zoom goes to a spot outside of this, that stays.
+            free = [(first + a, first + b)]
+            for x, y in taken + [(x, y) for s, x, y in spans if not view.has(s.zoom_at, by_id[r.clip])]:
+                free = [p for u, v in free for p in ((u, min(v, x)), (max(u, y), v)) if p[1] > p[0]]
+            out += [Shot(u, v, view) for u, v in free]
+    return sorted([s for s in shots if s.view] + out, key=lambda s: s.start)
 
 
 def _moved(a: View | None, b: View | None) -> bool:

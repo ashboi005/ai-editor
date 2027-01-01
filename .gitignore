@@ -11,6 +11,7 @@ samples/
 .env
 music/*
 !music/README.md
+sounds/
 start-editor.vbs
 editor-server.log
 config/prefs.json

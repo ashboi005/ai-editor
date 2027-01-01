@@ -13,13 +13,13 @@ from typing import Callable
 
 from rapidfuzz import fuzz
 
-from editor import assets, cuts, dereverb, fonts, history, people, picker, transcribe
+from editor import assets, cuts, dereverb, fonts, history, people, picker, reframe, sfx, transcribe
 from editor import brief as briefs
 from editor import music as music_mod
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
-from editor.models import CAPTION_OUTLINES, CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Split, Word
+from editor.models import CAPTION_OUTLINES, CAPTION_PLACES, CAPTION_SIZES, CAPTION_STYLES, LAYOUTS, PACES, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Range, Role, Segment, Sound, Split, Word
 from editor.pipeline import latest_output, load_assets, looks, plan_from_words, ranges_from_words
 from editor.timeline import place_words, total
 from editor import zoom as zooming
@@ -762,6 +762,102 @@ def set_music(job: Job, *, enabled: bool | None = None, mood: str | None = None,
     return plan
 
 
+# ---- sound effects ---------------------------------------------------------------------
+def _sound(plan: EditPlan, sid: str) -> Sound:
+    s = next((s for s in plan.sounds if s.id == sid), None)
+    if s is None:
+        raise EditError(f"No sound effect {sid}")
+    return s
+
+
+def _effect(file: str) -> sfx.Effect:
+    e = sfx.find(file)
+    if e is None:
+        raise EditError(f"'{file}' isn't in your sound effects.")
+    return e
+
+
+def add_sound(job: Job, file: str, *, at: float | None = None, word: int | None = None, volume_db: float = 0.0) -> EditPlan:
+    """Play a sound effect at this second of the video, or as this word begins."""
+    e = _effect(file)
+    w = None
+    if word is not None:
+        w = next((w for w in job.load("words.json", list[Word]) if w.id == word and not w.cut), None)
+        if w is None:
+            raise EditError("That word isn't in the video.")
+
+    def fn(plan: EditPlan) -> None:
+        where = (w.clip, w.start) if w else sfx.source_time(plan.ranges, at or 0.0)
+        if where is None:
+            raise EditError("There is nothing in the video yet.")
+        if any(s.file == e.file and s.clip == where[0] and abs(s.t - where[1]) < 0.3 for s in plan.sounds):
+            raise EditError(f"{e.title} already plays there.")
+        n = max((int(s.id[1:]) for s in plan.sounds if s.id[1:].isdigit()), default=0) + 1
+        plan.sounds.append(Sound(id=f"e{n}", file=e.file, clip=where[0], t=where[1], volume_db=max(-24.0, min(12.0, volume_db))))
+    return edit_plan(job, f"Sound effect: {e.title}", fn)
+
+
+def update_sound(job: Job, sid: str, *, file: str | None = None, at: float | None = None, volume_db: float | None = None) -> EditPlan:
+    e = _effect(file) if file is not None else None
+
+    def fn(plan: EditPlan) -> None:
+        s = _sound(plan, sid)
+        if e:
+            s.file = e.file
+        if at is not None and (where := sfx.source_time(plan.ranges, at)):
+            s.clip, s.t = where
+        if volume_db is not None:
+            s.volume_db = max(-24.0, min(12.0, float(volume_db)))
+    return edit_plan(job, "Move sound effect" if at is not None else "Change sound effect", fn)
+
+
+def remove_sound(job: Job, sid: str) -> EditPlan:
+    def fn(plan: EditPlan) -> None:
+        _sound(plan, sid)
+        plan.sounds = [s for s in plan.sounds if s.id != sid]
+    return edit_plan(job, "Remove sound effect", fn)
+
+
+# ---- one framing for a whole clip ------------------------------------------------------
+def set_framing(job: Job, kind: str, *, clip_id: str = "", at: float | None = None, box: list[float] | None = None) -> EditPlan:
+    """Crop a clip (all talking clips without clip_id) so that the speaker stays equally big and in
+    the same place. kind: see reframe.KINDS, or "off". "frame" = like the picture at second `at` of
+    the video, "box" = like this box (fractions of the clip) drawn there."""
+    if kind != "off" and kind not in reframe.KINDS:
+        raise EditError(f"Unknown framing '{kind}' (use off, {', '.join(reframe.KINDS)})")
+    clips = job.load("clips.json", list[Clip])
+    talk = [c for c in clips if c.role == Role.talk and c.media]
+    chosen = [c for c in talk if c.id == clip_id] if clip_id else talk
+    if not chosen:
+        raise EditError(f"No talking clip {clip_id}".strip())
+    made: dict = {}
+    if kind != "off":
+        target = None
+        try:
+            if kind in ("frame", "box"):
+                plan = job.load("plan.json", EditPlan)
+                where = sfx.source_time(plan.ranges, at or 0.0)
+                seen = next((c for c in talk if where and c.id == where[0]), None)
+                if seen is None or (kind == "box" and (not box or len(box) != 4)):
+                    raise EditError("Go to a moment of the video that shows you first.")
+                target = reframe.target_of(job, seen, where[1], tuple(box) if kind == "box" else
+                                           reframe.shown_at(seen, plan.framing.get(seen.id), where[1]))
+        except reframe.NoFace as e:
+            raise EditError(str(e))
+        for c in chosen:
+            try:
+                made[c.id] = reframe.work_out(job, c, kind, target)
+            except reframe.NoFace as e:
+                if clip_id:
+                    raise EditError(str(e))
+        if not made:
+            raise EditError("I can't find a face in your clips, so there is nothing to go by.")
+
+    def fn(plan: EditPlan) -> None:
+        plan.framing = {k: v for k, v in plan.framing.items() if k not in {c.id for c in chosen}} | made
+    return edit_plan(job, "Framing as recorded" if kind == "off" else "Even framing", fn)
+
+
 def undo(job: Job) -> str | None:
     with job.lock:
         current = job.load("plan.json", EditPlan).version if job.has("plan.json") else 0
@@ -823,6 +919,9 @@ def ui_state(job: Job) -> dict:
                             "candidates": [x for x in map(asset_info, o.candidates) if x]}
                            for o in plan.overlays]
         out["music"] = plan.music.model_dump() if plan.music else None
+        heard = {p.sound.id: p for p in sfx.placed(plan)}
+        out["sounds"] = [{**s.model_dump(), "at": round(heard[s.id].at, 3) if s.id in heard else None} for s in plan.sounds]
+        out["framing"] = {k: {"kind": f.kind, "closest": f.closest, "steps": len(f.steps), "soft": f.closest > reframe.SOFT} for k, f in plan.framing.items()}
     for q in ("preview", "final"):
         f = latest_output(job, q)
         if f is not None:
@@ -850,6 +949,7 @@ def ui_state(job: Job) -> dict:
         rv = job.load("review.json", dict)
         rv["frames"] = [f"/jobs/{job.id}/{f}" for f in rv.get("frames", [])]
         out["review"] = rv
+    out["effects"] = [{"file": e.file, "title": e.title, "about": e.about, "duration": e.duration} for e in sfx.load()]
     out["library"] = [{"file": t.file, "title": t.title or Path(t.file).stem, "mood": t.mood,
                        "energy": t.energy, "duration": round(t.duration)}
                       for t in music_mod.load_manifest()]

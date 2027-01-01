@@ -1,7 +1,7 @@
 // The page around it all: home, videos and music, switched without loading a new page.
 const App = { freeGb: Infinity };
-const VIEWS = { "/": "home", "/new": "new", "/videos": "videos", "/music": "music" };
-const NAMES = { home: "Shorts Editor", new: "New video", videos: "Videos", music: "Music" };
+const VIEWS = { "/": "home", "/new": "new", "/videos": "videos", "/music": "music", "/sounds": "sounds" };
+const NAMES = { home: "Shorts Editor", new: "New video", videos: "Videos", music: "Music", sounds: "Sound effects" };
 let view = null, timer = null;
 
 function showView() {
@@ -12,7 +12,7 @@ function showView() {
   document.title = NAMES[view];
   document.querySelectorAll(".view").forEach(v => { v.hidden = v.id !== "v-" + view; });
   document.querySelectorAll("[data-nav]").forEach(a => a.dataset.nav === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
-  ({ home: loadHome, videos: loadVideos, music: loadMusic })[view]?.();
+  ({ home: loadHome, videos: loadVideos, music: loadMusic, sounds: loadSounds })[view]?.();
 }
 function go(url) {
   if (url === location.pathname + location.search) return;
@@ -166,6 +166,43 @@ $("#mupload").addEventListener("change", async e => {
   const r = await fetch("/api/music/upload", { method: "POST", body: fd }).catch(() => null);
   if (!r?.ok) tell((await r?.json().catch(() => null))?.detail || "The upload failed.");
   loadMusic();
+});
+
+// ---------------------------------------------------------------- sound effects
+function drawSounds(l) {
+  $("#sstate").innerHTML = l.notes.map(esc).join("<br>") || (l.sounds.length ? "" : "No sounds yet.");
+  $("#sstarter").hidden = l.starter.every(n => l.sounds.some(s => s.file === n + ".wav"));
+  $("#effects").innerHTML = l.sounds.map(s => `
+    <div class="track effect" data-file="${esc(s.file)}">${effectButton(s.file)}
+      <input class="tname" data-k="title" value="${esc(s.title)}" title="${esc(s.file)}" aria-label="Name" maxlength="80">
+      <input class="about" data-k="about" value="${esc(s.about)}" placeholder="What is it for? e.g. when I snap my fingers" aria-label="What ${esc(s.title)} is for" maxlength="200">
+      <span class="muted small num">${s.duration.toFixed(1)} s</span>
+      <button type="button" class="iconbtn" data-drop title="Delete this sound" aria-label="Delete ${esc(s.title)}">${icon("trash")}</button>
+    </div>`).join("");
+  Song.paint();
+}
+const soundUrl = el => `/api/sounds/item?file=${encodeURIComponent(el.closest(".track").dataset.file)}`;
+async function loadSounds(path = "/api/sounds", opts) {
+  try { drawSounds(await api(path, opts)); } catch (e) { $("#sstate").textContent = e.message; }
+}
+$("#effects").addEventListener("change", async e => {
+  const k = e.target.dataset.k; if (!k) return;
+  try { await api(soundUrl(e.target), { json: { [k]: e.target.value } }); } catch (err) { tell(err.message); loadSounds(); }
+});
+$("#effects").addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur(); });
+$("#effects").addEventListener("click", async e => {
+  if (!e.target.closest("[data-drop]")) return;
+  const url = soundUrl(e.target), name = e.target.closest(".track").querySelector(".tname").value;
+  if (!await ask(`"${name}" is deleted from this PC.\n\nFinished videos keep it. A video that uses it no longer has it if you render it again.`, { title: "Delete this sound?", ok: "Delete", danger: true })) return;
+  Song.stop();
+  try { drawSounds(await api(url, { method: "DELETE" })); } catch (err) { tell(err.message); }
+});
+$("#sadd").onclick = () => loadSounds("/api/sounds/starter", { method: "POST" });
+$("#supload").addEventListener("change", async e => {
+  const fd = new FormData();
+  [...e.target.files].forEach(f => fd.append("files", f)); e.target.value = "";
+  $("#sstate").textContent = "Adding…";
+  loadSounds("/api/sounds/upload", { method: "POST", body: fd });
 });
 
 (async () => {

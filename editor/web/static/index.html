@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shorts Editor</title>
   <link rel="icon" href="/static/editor.ico">
-  <link rel="stylesheet" href="/static/app.css?v=2">
+  <link rel="stylesheet" href="/static/app.css?v=3">
 </head>
 <body class="shell">
   <aside class="side">
@@ -15,6 +15,7 @@
       <a href="/" data-nav="home"><svg class="ic"><use href="/static/icons.svg#home"/></svg><span>Home</span></a>
       <a href="/videos" data-nav="videos"><svg class="ic"><use href="/static/icons.svg#film"/></svg><span>Videos</span></a>
       <a href="/music" data-nav="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Music</span></a>
+      <a href="/sounds" data-nav="sounds"><svg class="ic"><use href="/static/icons.svg#sound"/></svg><span>Sounds</span></a>
     </nav>
     <span id="disk" class="muted small"></span>
   </aside>
@@ -116,10 +117,18 @@
       <div id="mstate" class="muted"></div>
       <div id="tracks" class="rows"></div>
     </section>
+
+    <section class="view" id="v-sounds" hidden>
+      <div class="head"><h1>Sound effects</h1><label class="button primary"><svg class="ic"><use href="/static/icons.svg#plus"/></svg>Add sounds<input type="file" id="supload" multiple accept="audio/*" hidden></label></div>
+      <p class="lead">The AI puts these in where they fit, going by what you write next to them. Up to 20 seconds each. Only add sounds you're allowed to use.</p>
+      <div id="sstate" class="muted" role="status"></div>
+      <div id="effects" class="rows"></div>
+      <div id="sstarter" hidden><button type="button" id="sadd">Add six simple ones to start with</button> <span class="muted small">Whoosh, pop, click, ding, boom and riser, free to use.</span></div>
+    </section>
   </main>
 
-  <script src="/static/common.js?v=2"></script>
-  <script src="/static/new.js?v=2"></script>
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/common.js?v=3"></script>
+  <script src="/static/new.js?v=3"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

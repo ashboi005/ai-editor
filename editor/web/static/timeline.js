@@ -14,7 +14,8 @@ const TL = (() => {
     let [A, B] = stage.querySelectorAll(".lface video");
     const M = stage.querySelector(".lmedia video"), I = stage.querySelector(".lmedia img");
     const cams = { face: stage.querySelector(".lface .cam"), media: stage.querySelector(".lmedia .cam") };
-    const music = new Audio();
+    const music = new Audio(), fx = {};
+    let fxT = 0;          // sound effects that start after this are still to come
     let t = 0, i = 0, playing = false, listen = null, capKey = "", cardEls = {};
 
     const url = c => media[c]?.video || D.clips[c].url;
@@ -54,10 +55,20 @@ const TL = (() => {
       if (force || Math.abs(music.currentTime - want) > 0.35) music.currentTime = want;
       if (playing && !listen) { if (music.paused) music.play().catch(() => {}); } else music.pause();
     }
+    const hush = () => Object.values(fx).forEach(a => a.pause());
+    function effects() {
+      if (listen) return;
+      for (const s of D.sounds || []) if (s.t > fxT - 1e-4 && s.t <= t && t - s.t < 0.5) {
+        const a = fx[s.id]; if (!a) continue;
+        a.volume = clamp(s.volume, 0, 1); a.currentTime = s.skip + t - s.t; a.play().catch(() => {});
+      }
+      fxT = Math.max(t, fxT) + 2e-4;
+    }
     function seek(v) {
       if (!D?.runs.length) return;
+      hush();
       listen = null;
-      t = clamp(v, 0, D.length); i = runAt(t);
+      fxT = t = clamp(v, 0, D.length); i = runAt(t);
       const r = D.runs[i];
       cue(A, r.clip, clamp(r.s + t - r.t, r.s, r.e - 0.5 / D.fps) + 0.002); face();
       if (playing) { cueNext(); syncMusic(true); }
@@ -73,7 +84,7 @@ const TL = (() => {
       el.play().then(() => { if (el === B) el.pause(); el.muted = false; if (el === B) cueNext(); }).catch(() => { el.muted = false; });
       syncMusic(true); button(); requestAnimationFrame(loop);
     }
-    function pause() { playing = false; listen = null; A.pause(); B.pause(); B.muted = A.muted = false; M.pause(); music.pause(); button(); }
+    function pause() { playing = false; listen = null; A.pause(); B.pause(); B.muted = A.muted = false; M.pause(); music.pause(); hush(); button(); }
     function button() { $("#tlplay").innerHTML = icon(playing ? "pause" : "play"); $("#tlplay").setAttribute("aria-label", playing ? "Pause" : "Play"); $("#tlplay").title = playing ? "Pause (Space)" : "Play (Space)"; }
     function loop() { step(); if (playing) requestAnimationFrame(loop); }
     function step() {
@@ -99,7 +110,7 @@ const TL = (() => {
           t = clamp(n.t + A.currentTime - n.s, n.t, n.t + dur(n));
         }
       }
-      paint(); follow();
+      effects(); paint(); follow();
     }
     // Hear a stretch that was cut out, without bringing it back.
     function audition(g) {
@@ -225,6 +236,8 @@ const TL = (() => {
       }
       layer.replaceChildren(...Object.values(cardEls));
       if (!D.music) music.pause();
+      for (const id of Object.keys(fx)) if (!D.sounds.some(s => s.id === id)) { fx[id].pause(); delete fx[id]; }
+      for (const s of D.sounds) if (fx[s.id]?.dataset.src !== s.url) { fx[s.id]?.pause(); fx[s.id] = new Audio(s.url); fx[s.id].dataset.src = s.url; fx[s.id].preload = "auto"; }
     }
     // ---- drawing a box on the picture: where to zoom, or where someone is
     let drawing = null;
@@ -272,6 +285,7 @@ const TL = (() => {
     if (D && D.version === S.timeline.version && D.length === S.timeline.length) return;
     const at = D?.runs.length ? P.srcOf(P.t) : null, was = P.playing;
     D = S.timeline;
+    if (D) D.sounds ||= [];      // the page is newer than the editor that is still running
     if (!px) px = Math.max(fitPx(), 40);      // close enough to grab things; Fit shows it all
     if (pick && !exists(pick)) pick = null;
     P.setup(); draw(); inspector(true);
@@ -297,7 +311,7 @@ const TL = (() => {
     if (D && !P.playing) { draw(); P.seek(P.t); }
   }
   const exists = p => p.type === "seg" ? S.segments.some(s => s.id === p.id) : p.type === "card" ? S.overlays.some(o => o.id === p.id)
-    : p.type === "block" ? !!blockBy(p) : p.type === "gap" ? !!gapBy(p) : p.type === "hook" ? !!S.plan.hook_text : true;
+    : p.type === "block" ? !!blockBy(p) : p.type === "gap" ? !!gapBy(p) : p.type === "sound" ? D.sounds.some(s => s.id === p.id) : p.type === "hook" ? !!S.plan.hook_text : true;
   // Pieces and gaps have no ids: they are found again by where they start in the clip.
   const near = (a, b) => Math.abs(a - b) < 0.02;
   const blockBy = p => D.blocks.find(b => b.clip === p.clip && (near(b.s, p.s) || near(b.e, p.e)));
@@ -322,6 +336,10 @@ const TL = (() => {
     const w = kept.find(w => w.who === pid);
     if (w) P.seek(w.t + 0.05);
     P.draw({ whole: true, text: `Drag a box around ${personName(pid)}. Esc cancels.`, done: (box, clip) => post(`/people/${encodeURIComponent(pid)}`, { clip, box }) });
+  }
+  async function drawFraming(clip) {
+    if (!await ready()) return;
+    P.draw({ whole: true, text: "Drag a box around what should be visible, with your face in it. Esc cancels.", done: box => post("/framing", { kind: "box", clip, at: P.t, box }) });
   }
   const say = (ws, max = 14) => ws.slice(0, max).map(w => w.display || w.text).join(" ") + (ws.length > max ? " …" : "");
 
@@ -382,6 +400,8 @@ const TL = (() => {
     $("#lvid").innerHTML = D.blocks.map((b, n) => `<div class="ti tb" data-b="${n}" style="${at(b.t, b.t + dur(b))}"><canvas></canvas>${H}</div>`).join("")
       + gaps.map((g, n) => g.joint ? `<button class="gap joint" data-g="${n}" style="left:${g.at * px}px" title="You split this piece here. Click to join it again.">┃</button>`
         : `<button class="gap ${g.tail ? "tail" : ""}" data-g="${n}" style="left:${g.at * px}px" title="${secs(g.e - g.s)} cut out here. Click to hear it or bring it back.">✂${px > 45 ? `<span>${secs(g.e - g.s)}</span>` : ""}</button>`).join("");
+    $("#tl").classList.toggle("nosfx", !D.sounds.length);
+    $("#lsfx").innerHTML = D.sounds.map(s => `<div class="ti sfx" data-sfx="${esc(s.id)}" style="left:${(s.t * px).toFixed(1)}px;width:${Math.max(14, (s.te - s.t) * px).toFixed(1)}px" title="${esc(s.title)}. Drag to move it."><i style="left:${((s.at - s.t) * px).toFixed(1)}px"></i><b>${esc(s.title)}</b></div>`).join("");
     $("#lmus").innerHTML = D.music ? `<div class="ti mus" data-mus style="${at(0, D.length)}"><b>♪ ${esc((S.library || []).find(x => x.file === S.music.track)?.title || S.music.track)} · ${S.music.volume_db} dB</b></div>`
       : `<button class="ghost" data-mus>♪ No music. Click to choose.</button>`;
     films(); marks(); P.paint();
@@ -432,7 +452,7 @@ const TL = (() => {
       el.classList.toggle("on", d.seg != null ? pk?.type === "seg" && pk.id === d.seg : d.card != null ? pk?.type === "card" && pk.id === d.card
         : d.b != null ? !!b && D.blocks[+d.b] === b : d.line != null ? sel.size > 0 && pk?.type === "words" && D.groups[+d.line].some(i => sel.has(i))
         : d.g != null ? pk?.type === "gap" && gaps[+d.g] && near(gaps[+d.g].s, pk.s) && near(gaps[+d.g].e, pk.e) && gaps[+d.g].clip === pk.clip
-        : d.mus != null ? pk?.type === "music" : pk?.type === "hook");
+        : d.sfx != null ? pk?.type === "sound" && pk.id === d.sfx : d.mus != null ? pk?.type === "music" : pk?.type === "hook");
     });
   }
   function zoomTo(v, x = P.t * px - box.scrollLeft) {      // x stays where it is on screen
@@ -509,6 +529,13 @@ const TL = (() => {
           `<option value="${v}" ${v === "" && !s.zoom_at ? "selected" : ""}>${l}</option>`).join("")}${s.zoom_at ? `<option value="${s.zoom_at.join(",")}" selected>a chosen spot</option>` : ""}</select></label>
         <button data-do="del" class="danger">Remove</button></div>
         <div class="row wrap"><input data-find maxlength="200" class="grow" placeholder="Zoom on something: e.g. the red car"><button data-do="find">Zoom on it</button><button data-do="box" title="Drag a box in the picture around what to zoom in on">Draw a box</button></div>`;
+    } else if (p.type === "sound") {
+      const s = D.sounds.find(x => x.id === p.id);
+      h = `<h4>Sound effect <span class="muted">hits at ${clock(s.at)}</span></h4>
+        <div class="row wrap">${effectButton(s.file)}<label class="chk">Sound <select data-sx="file">${opts((S.effects || []).map(e => [e.file, e.title]), s.file)}</select></label></div>
+        <div class="row wrap"><label class="chk grow">How loud <input type="range" data-sx="volume_db" class="grow" min="-24" max="12" step="1" value="${s.volume_db}"> <span data-sxt>${s.volume_db} dB</span></label></div>
+        <div class="row wrap"><button data-do="here" title="Its loudest point lands on the playhead">Move to the playhead</button><button data-do="del" class="danger">Remove</button></div>
+        <p class="muted small">The line in it marks its loudest point. Arrow keys move the playhead frame by frame.</p>`;
     } else if (p.type === "card") h = ovCard(S.overlays.find(o => o.id === p.id));
     else if (p.type === "words") {
       tools = true;
@@ -558,6 +585,7 @@ const TL = (() => {
     if (p.type === "block") { const b = blockBy(p); P.pause(); post("/span", { clip: b.clip, start: b.s, end: b.e, keep: false, label: "Delete piece" }); }
     else if (p.type === "seg") post(`/segments/${encodeURIComponent(p.id)}`, null, "DELETE");
     else if (p.type === "card") post(`/overlays/${encodeURIComponent(p.id)}`, null, "DELETE");
+    else if (p.type === "sound") post(`/sounds/${encodeURIComponent(p.id)}`, null, "DELETE");
     else if (p.type === "words") cutSel();
     else if (p.type === "music") post("/music", { enabled: false });
     else if (p.type === "hook") post("/hook", { text: "" });
@@ -607,6 +635,7 @@ const TL = (() => {
       else { choose({ type: "words" }, g); P.seek(S.words[g[0]].t + 0.01); }
       drag = { kind: "tap" };
     } else if (d.g != null) { const g = gaps[+d.g]; choose({ type: "gap", clip: g.clip, s: g.s, e: g.e }); if (!P.playing) P.seek(g.at); drag = { kind: "tap" }; }
+    else if (d.sfx != null) { const s = D.sounds.find(x => x.id === d.sfx); choose({ type: "sound", id: s.id }); drag = { kind: "sfx", s }; }
     else if (d.mus != null) { choose({ type: "music" }); drag = { kind: "tap" }; }
     else if (d.hook1 != null) { choose({ type: "hook" }); drag = { kind: "tap" }; }
     if (!drag) return;
@@ -620,8 +649,15 @@ const TL = (() => {
     if (!drag.moved && Math.abs(e.clientX - drag.x) < 3) return;
     drag.moved = true;
     const dx = (e.clientX - drag.x) / px;
-    drag.kind === "edge" ? dragEdge(dx, e) : dragItem(dx, e);
+    drag.kind === "sfx" ? dragSound(dx, e) : drag.kind === "edge" ? dragEdge(dx, e) : dragItem(dx, e);
   });
+
+  function dragSound(dx, e) {
+    const { s, el } = drag;
+    drag.to = frame(clamp(s.at + dx, 0, D.length));
+    el.style.left = (s.t + drag.to - s.at) * px + "px";
+    note(e, `hits at ${clock(drag.to)}`); P.seek(drag.to);
+  }
 
   function dragEdge(dx, e) {
     const { b, edge, el, n } = drag, left = edge === "l";
@@ -676,6 +712,7 @@ const TL = (() => {
     const g = drag; drag = null; tip.hidden = true;
     if (!g || !g.moved) return;
     if (cancel || (g.kind === "edge" && !g.d) || (g.kind === "item" && (!g.now || (g.now[0] === g.from && g.now[1] === g.to)))) { draw(); P.seek(P.t); return; }
+    if (g.kind === "sfx") { await post(`/sounds/${encodeURIComponent(g.s.id)}`, { at: g.to }); return; }
     if (g.kind === "item") { await post(`/${g.seg ? "segments" : "overlays"}/${encodeURIComponent(g.id)}/place`, { from_word: g.now[0], to_word: g.now[1] }); return; }
     const { b, edge, d } = g, left = edge === "l", edgeAt = left ? b.s : b.e, keep = left ? d < 0 : d > 0;
     const r = await post("/span", { clip: b.clip, start: Math.min(edgeAt, edgeAt + d), end: Math.max(edgeAt, edgeAt + d), keep, label: keep ? `Bring back ${Math.abs(d).toFixed(1)} s` : `Trim ${Math.abs(d).toFixed(1)} s` });
@@ -707,7 +744,7 @@ const TL = (() => {
   function editText() { tab("item"); const i = $("#insptext"); if (i) { i.focus(); i.select(); } }
   $("#insp").addEventListener("click", e => {
     const k = e.target.closest("[data-do]")?.dataset.do;
-    if (k === "del") remove(); else if (k === "split") split(); else if (k === "text") saveText();
+    if (k === "del") remove(); else if (k === "here") post(`/sounds/${encodeURIComponent(pick.id)}`, { at: P.t }); else if (k === "split") split(); else if (k === "text") saveText();
     else if (k === "find" || k === "box") {
       const s = S.segments.find(x => x.id === pick.id), span = [s.from_word, s.to_word], what = $("#insp [data-find]").value;
       if (k === "box") drawZoom(spanWords(...span), s.zoom_style);
@@ -717,8 +754,10 @@ const TL = (() => {
     else if (k === "back" || k === "join") bringBack(); else if (k === "hear") P.audition(gapBy(pick));
   });
   $("#insp").addEventListener("keydown", e => { if (e.target.dataset.find != null) { e.stopPropagation(); if (e.key === "Enter") $('#insp [data-do="find"]').click(); return; } if (e.target.id === "insptext") { e.stopPropagation(); if (e.key === "Enter") saveText(); if (e.key === "Escape") e.target.blur(); } });
-  $("#insp").addEventListener("input", e => { if (e.target.dataset.z === "zoom") $("[data-zt]").textContent = "×" + (+e.target.value).toFixed(2); });
+  $("#insp").addEventListener("input", e => { if (e.target.dataset.z === "zoom") $("[data-zt]").textContent = "×" + (+e.target.value).toFixed(2); if (e.target.dataset.sx === "volume_db") $("[data-sxt]").textContent = e.target.value + " dB"; });
   $("#insp").addEventListener("change", e => {
+    const sx = e.target.dataset.sx;
+    if (sx && pick?.type === "sound") { post(`/sounds/${encodeURIComponent(pick.id)}`, { [sx]: sx === "file" ? e.target.value : +e.target.value }); return; }
     if (!e.target.dataset.z || pick?.type !== "seg") return;
     const s = S.segments.find(x => x.id === pick.id), f = k => $(`#insp [data-z="${k}"]`).value;
     if (+f("zoom") <= 1 && s.zoom <= 1) return;
@@ -749,7 +788,7 @@ const TL = (() => {
 
   // ================================================================ switching modes
   // The panels are the same ones as in transcript mode; they just move over here.
-  const DOCK = [["#p-people", "#dockpeople"], ["#p-look", "#dockcaps"], ["#p-pace", "#dockcaps"], ["#p-pool", "#dockmedia"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
+  const DOCK = [["#p-people", "#dockpeople"], ["#p-clips", "#dockpeople"], ["#p-look", "#dockcaps"], ["#p-pace", "#dockcaps"], ["#p-pool", "#dockmedia"], ["#p-music", "#dockmusic"], ["#p-hook", "#dockhook"], ["#selwrap", "#dockwords"], ["#p-ai", "#dockai"]];
   const home = new Map();
   function show(v, first = false) {
     if (v === on) return;
@@ -783,5 +822,9 @@ const TL = (() => {
     P.pause(); P.seek(it.t + Math.min(0.6, (it.te - it.t) / 2)); follow();
     choose({ type, id }, type === "seg" ? spanWords(src.from_word, src.to_word) : spanWords(src.at_word, src.until_word));
   }
-  return { update, onSel, reveal, editText, show, drawZoom, drawPlace, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
+  function revealSound(id) {
+    const s = D?.sounds.find(s => s.id === id); if (!s) return;
+    P.pause(); P.seek(Math.max(0, s.at - 0.5)); follow(); choose({ type: "sound", id });
+  }
+  return { update, onSel, reveal, revealSound, drawFraming, editText, show, drawZoom, drawPlace, seek: v => { P.seek(v); follow(); }, get on() { return on; }, get t() { return P.t; }, get player() { return P; }, get data() { return D; } };
 })();

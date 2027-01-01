@@ -192,6 +192,33 @@ class Music(BaseModel):
     offset: float = 0.0          # start position inside the track
 
 
+class Sound(BaseModel):
+    """A sound effect on a moment of a clip (sfx.py)."""
+
+    id: str
+    file: str                    # file name inside sounds/
+    clip: str
+    t: float                     # second of the clip its loudest point falls on
+    volume_db: float = 0.0       # louder or quieter than usual
+
+
+class FrameStep(BaseModel):
+    """What part of a clip is shown from start to end (seconds of the clip)."""
+
+    start: float
+    end: float
+    box: list[float]             # x, y, width, height (fractions of the clip)
+    face: list[float]            # middle x, middle y, width, height
+
+
+class Framing(BaseModel):
+    """The same framing through a whole clip (reframe.py)."""
+
+    kind: str                    # even | body | waist | head | frame | box
+    steps: list[FrameStep] = Field(default_factory=list)
+    closest: float = 1.0         # the strongest enlargement in it
+
+
 class EditPlan(BaseModel):
     version: int = 1
     ranges: list[Range] = Field(default_factory=list)
@@ -209,5 +236,7 @@ class EditPlan(BaseModel):
     dry: bool = False            # the voice with less echo (dereverb.py) instead of the sound as recorded
     trims: list[Trim] = Field(default_factory=list)    # cuts made by hand on the timeline (cuts.py)
     splits: list[Split] = Field(default_factory=list)
+    sounds: list[Sound] = Field(default_factory=list)
+    framing: dict[str, Framing] = Field(default_factory=dict)      # clip id -> one framing for all of it
     # Set only for captions-only videos (subtitles.py): hinglish | hindi | english.
     language: str | None = None

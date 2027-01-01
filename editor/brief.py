@@ -33,6 +33,7 @@ class Brief(BaseModel):
     zooms: Amount = "some"
     images: Amount = "some"
     camera: Amount = "some"          # calls: cuts to people reacting and to the whole call
+    sounds: Amount = "some"          # sound effects from the library (sfx.py)
     music: str = "auto"              # auto | off | a file name in the music library
     music_db: float = Field(MUSIC_DB, ge=-40, le=-6)
     prompt: str = Field("", max_length=2000)
@@ -60,6 +61,11 @@ ZOOM_TEXT = {
     "none": "No zooms at all: never set zoom above 1.",
     "some": "Zooms: one per ~10 s, on emphatic lines.",
     "lots": "Zooms: they want an energetic edit. About one every 4-5 s, stronger ones (1.2-1.35) on the big moments."}
+SOUND_RATE = {"none": 0.0, "some": 0.1, "lots": 0.25}      # effects per second of video, at most
+SOUND_TEXT = {
+    "none": "No sound effects at all: return an empty sounds list.",
+    "some": "Sound effects: a few, at most one every ~10 s, only where one really adds something.",
+    "lots": "Sound effects: they want many, about one every 4-5 s."}
 PACE_TEXT = {"relaxed": "relaxed, natural pauses stay", "normal": "normal", "snappy": "fast and snappy"}
 
 
@@ -68,7 +74,7 @@ def wishes(b: Brief) -> str:
     length = {"keep": "keep everything that was said (minus retakes)", "tighten": "tightened: no rambling or repetition",
               "target": f"about {b.target_s} seconds"}[b.length]
     return (f"What the creator asked for:\n- Length: {length}\n- Pace: {PACE_TEXT[b.pace]}\n"
-            f"- {IMAGE_TEXT[b.images]}\n- {ZOOM_TEXT[b.zooms]}\n"
+            f"- {IMAGE_TEXT[b.images]}\n- {ZOOM_TEXT[b.zooms]}\n- {SOUND_TEXT[b.sounds]}\n"
             f"- In their own words: {b.prompt.strip() or '(nothing extra)'}")
 
 
@@ -81,7 +87,7 @@ class Prefs(BaseModel):
 
 
 BUILT_IN = {
-    "Snappy Short (60 s)": Brief(length="target", target_s=60, pace="snappy", zooms="lots", images="lots"),
+    "Snappy Short (60 s)": Brief(length="target", target_s=60, pace="snappy", zooms="lots", images="lots", sounds="lots"),
     "Keep everything": Brief(),
 }
 

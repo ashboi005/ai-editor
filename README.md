@@ -122,7 +122,7 @@ In translated lines the words share the line's time, so the highlighted word is 
   - Voices only: press ◎ and drag a box around each person once, so it knows where to crop.
   - With words selected: *Said by* corrects who talks, *Show* picks who is in the picture meanwhile (a reaction, or everyone).
 - **Zoom on anything:** select words and write what to zoom on ("the red car"), or press **Draw a box** and drag around it. The zoom goes to one spot, it doesn't follow something that moves.
-- **Reduce echo and reverb in my voice:** a tickbox when you make a video and under **Music and voice** (or tell the AI box "echo kam karo"). For recordings without a microphone near your mouth. It runs on this PC, takes a few seconds per minute of recording, and leaves the music alone. The original sound is kept: untick it to go back.
+- **Reduce echo and reverb in my voice:** a tickbox when you make a video and under **Sound** (or tell the AI box "echo kam karo"). For recordings without a microphone near your mouth. It runs on this PC, takes a few seconds per minute of recording, and leaves the music alone. The original sound is kept: untick it to go back.
 - **Captions & pace:** change the style, font, thickness, size, outline, colour or pace at any time, or tell the AI box ("captions in Impact, thicker outline").
 - **Hook:** pick one of three, or write your own.
 - **Music:** on/off, track, mood, next track, level.
@@ -136,6 +136,8 @@ In translated lines the words share the line's time, so the highlighted word is 
   - select words first to say "this part"; follow-ups like "nahi, wapas pehle jaisa" work; each request is one Undo
 - Changes are saved at once but nothing renders by itself. Make as many as you like, then press **Update preview** under the video.
 - **Render final** gives the 1080×1920 MP4.
+- **Sound effects:** upload yours on the **Sounds** page (or add six simple ones to start with) and write next to each what it's for. The AI places them in new videos; you can also ask the AI box, add one at the playhead, and drag them on the timeline. The loudest point of a sound lands on the moment.
+- **Same size all the way through:** under **Zoom and people**, "Size of you in it" keeps you equally big and in one place for a whole clip, also if the phone moved or zoomed between takes. Choose how much of you is visible, use the picture on screen now as the example, or draw the frame. It only crops, never more than 2.75x, and says so when parts can look soft.
 - **Export for DaVinci** gives a zip with an FCP7 XML timeline, media, image cards, music, captions and a reference render. Import it in Resolve or Premiere and relink to `media/` if asked. Cuts where the talking person changes are in it; the crop to them and zooms are not.
 - **Delete** in a video's "…" menu (on the Videos page or in the editor) removes it completely: media, renders and edit history. Your music and presets stay, and so do clips made from a long recording.
 - **Delete media** on a video's page only removes the big files and keeps the edit history. Media of jobs untouched for 7 days is deleted automatically (`purge_after_days`); the edit history stays.

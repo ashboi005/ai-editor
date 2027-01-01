@@ -11,7 +11,7 @@ import threading
 from urllib.parse import quote
 
 from editor import captions as cap
-from editor import dereverb, ff, fonts, loudness, people, render
+from editor import dereverb, ff, fonts, loudness, people, render, sfx
 from editor import music as music_mod
 from editor import zoom as zooming
 from editor.config import settings
@@ -98,7 +98,18 @@ def build(job: Job) -> dict:
                  "em": int(c.font_size * 0.8 * on.font_scale) / fonts.height(on.font_file, on.font_index) / W}
         if plan.hook_text else None,
         "music": _music(job, clips, plan, length),
+        "sounds": _sounds(job, clips, plan),
     }
+
+
+def _sounds(job: Job, clips: list[Clip], plan: EditPlan) -> list[dict]:
+    if not (heard := sfx.placed(plan)):
+        return []
+    spoken = loudness.voice_level(job, clips, plan.ranges)
+    voice = spoken if spoken is not None else settings().video.target_lufs
+    return [{"id": p.sound.id, "file": p.effect.file, "title": p.effect.title, "url": "/sounds/" + quote(p.effect.file), "at": p.at, "t": p.start,
+             "te": p.start + p.length, "skip": p.skip, "volume_db": p.sound.volume_db,
+             "volume": min(1.0, 10 ** (sfx.gain(p, voice) / 20))} for p in heard]
 
 
 def _music(job: Job, clips: list[Clip], plan: EditPlan, length: float) -> dict | None:

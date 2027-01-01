@@ -66,6 +66,8 @@ def plan_from_words(job: Job, clips: list[Clip], words: list[Word],
         dry=prev.dry if prev else wanted.reduce_echo,
         trims=trims,
         splits=prev.splits if prev else [],
+        sounds=prev.sounds if prev else [],
+        framing=prev.framing if prev else {},
     )
     job.save("plan.json", plan)
     return plan
@@ -82,8 +84,7 @@ def looks(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan) -> str
     # Fields that came later are left out while unused, or every older preview would count as outdated.
     # Who says a word only shows if the picture follows them: that is what the views say.
     unused = {"segments": {i: {"auto"} | ({"show"} if s.show is None else set()) for i, s in enumerate(plan.segments)}}
-    if not plan.dry:
-        unused["dry"] = True
+    unused |= {k: True for k in ("dry", "sounds", "framing") if not getattr(plan, k)}
     unused["look"] = {k for k in ("font", "weight", "outline", "caps") if getattr(plan.look, k) == Look.model_fields[k].default}
     shown = {s.media for s in plan.segments}        # the image box holds more than the video shows
     parts = [plan.model_dump_json(exclude={"version": True, "hook_options": True, **unused}),

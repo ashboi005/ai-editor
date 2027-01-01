@@ -60,11 +60,12 @@ const Song = (() => {
   document.addEventListener("click", e => {
     const b = e.target.closest("[data-song]"); if (!b || !b.dataset.song) return;
     if (b.dataset.song === file && !a.paused) return a.pause();
-    if (b.dataset.song !== file) { file = b.dataset.song; a.src = "/music/" + file.split("/").map(encodeURIComponent).join("/"); }
+    if (b.dataset.song !== file) { file = b.dataset.song; a.src = (file.startsWith("sounds:") ? "/sounds/" : "/music/") + file.replace("sounds:", "").split("/").map(encodeURIComponent).join("/"); }
     a.play().catch(() => {});
   });
   return { paint, stop() { a.pause(); a.removeAttribute("src"); a.load(); file = ""; paint(); } };
 })();
+const effectButton = file => songButton("sounds:" + file);
 const songButton = file => `<button type="button" class="iconbtn round" data-song="${esc(file)}" aria-label="Listen" title="Listen">${icon("play")}</button>`;
 
 async function api(path, opts = {}) {
@@ -198,6 +199,7 @@ function briefForm(root, prefs, start, inClips = false, into = null) {
       <div class="field"><span>Pop-up images<small>Logos and photos of what you talk about</small></span>${seg("images", AMOUNTS, b.images)}</div>
       <div class="field"><span>Zooms<small>The camera moves closer on strong lines</small></span>${seg("zooms", AMOUNTS, b.zooms)}</div>
       <div class="field"><span>Reactions in calls<small>Cuts to people laughing or reacting, or to everyone</small></span>${seg("camera", AMOUNTS, b.camera)}</div>
+      <div class="field"><span>Sound effects<small>From your Sounds page, on pictures coming in and strong moments</small></span>${seg("sounds", AMOUNTS, b.sounds)}</div>
       <div class="field"><span>Music</span><div class="row"><select data-f="music" aria-label="Music">${opts([["auto", "AI picks a song"], ["off", "No music"], ...prefs.tracks.map(t => [t.file, t.title])], b.music)}</select>
         <span data-hear ${["auto", "off"].includes(b.music) ? "hidden" : ""}>${songButton(b.music)}</span></div></div>
       <div class="field"><span>How loud the music is</span>${seg("music_db", [...LEVELS, ...(LEVELS.some(([v]) => v === db) ? [] : [[db, db + " dB (yours)"]])], db)}</div>`;
@@ -226,7 +228,7 @@ function briefForm(root, prefs, start, inClips = false, into = null) {
     value() {
       const len = val("length"), target = len === "custom" ? +f("target_s").value || 60 : +len || 60;
       return { length: ["keep", "tighten"].includes(len) ? len : "target", target_s: Math.max(10, Math.min(1800, Math.round(target))),
-               pace: val("pace"), zooms: val("zooms"), images: val("images"), camera: val("camera"), music: val("music"), music_db: +val("music_db"),
+               pace: val("pace"), zooms: val("zooms"), images: val("images"), camera: val("camera"), sounds: val("sounds"), music: val("music"), music_db: +val("music_db"),
                prompt: val("prompt").trim(), reduce_echo: f("reduce_echo").checked, check_cut: f("check_cut").checked,
                look: { ...look, color: look.color.toUpperCase() } };
     },

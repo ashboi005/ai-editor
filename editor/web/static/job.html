@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Edit Short</title>
   <link rel="icon" href="/static/editor.ico">
-  <link rel="stylesheet" href="/static/app.css?v=2">
+  <link rel="stylesheet" href="/static/app.css?v=3">
 </head>
 <body class="ed">
   <header class="top">
@@ -58,7 +58,7 @@
         <button role="tab" data-etab="captions"><svg class="ic"><use href="/static/icons.svg#text"/></svg><span>Cut and captions</span></button>
         <button role="tab" data-etab="media"><svg class="ic"><use href="/static/icons.svg#image"/></svg><span>Images and b-roll</span></button>
         <button role="tab" data-etab="framing"><svg class="ic"><use href="/static/icons.svg#frame"/></svg><span>Zoom and people</span></button>
-        <button role="tab" data-etab="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Music and voice</span></button>
+        <button role="tab" data-etab="music"><svg class="ic"><use href="/static/icons.svg#music"/></svg><span>Sound</span></button>
         <button role="tab" data-etab="review"><svg class="ic"><use href="/static/icons.svg#list"/></svg><span>Review</span><em id="rvcount" hidden></em></button>
       </div>
 
@@ -162,11 +162,12 @@
         <div data-epane="framing" hidden>
           <section class="panel" id="p-people"><h3>People</h3><div id="people"></div></section>
           <section class="panel"><h3>Zooms</h3><div id="zooms"></div></section>
-          <section class="panel"><h3>Your clips in the frame</h3><div id="clips"></div></section>
+          <section class="panel" id="p-clips"><h3>Your clips in the frame</h3><div id="clips"></div></section>
         </div>
         <div data-epane="music" hidden>
           <section class="panel" id="p-music">
             <h3>Music</h3><div id="music"></div>
+            <h3>Sound effects</h3><div id="sounds"></div>
             <h3>Your voice</h3>
             <label class="check" title="The first time takes a few seconds per minute of recording. The music isn't affected."><input type="checkbox" id="echo"><span>Reduce echo in my voice<small id="echobusy" hidden>Cleaning your voice…</small></span></label>
           </section>
@@ -195,7 +196,7 @@
       <div id="lcards"></div><div id="lcap"></div><div id="lhook" hidden></div><div id="ldraw" hidden><i hidden></i></div><div id="lstate" class="vstate"></div>
     </div></div>
     <div class="tlside panel">
-      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="captions">Captions</button><button data-tab="media">Images</button><button data-tab="people">People</button><button data-tab="music">Music</button><button data-tab="hook">Hook</button></div>
+      <div class="tabs"><button data-tab="item">Selected</button><button data-tab="captions">Captions</button><button data-tab="media">Images</button><button data-tab="people">Framing</button><button data-tab="music">Sound</button><button data-tab="hook">Hook</button></div>
       <div data-pane="item"><div id="insp"></div><div id="dockwords" hidden></div></div>
       <div data-pane="media" id="dockmedia"></div><div data-pane="people" id="dockpeople"></div><div data-pane="captions" id="dockcaps"></div><div data-pane="music" id="dockmusic"></div><div data-pane="hook" id="dockhook"></div>
     </div>
@@ -210,16 +211,16 @@
       <span class="grow"></span>
       <button id="tlfit" title="Show the whole video">Fit</button><input type="range" id="tlzoom" min="0" max="100" value="0" title="Zoom the timeline (Ctrl + mouse wheel)" aria-label="Timeline zoom">
     </div>
-    <div class="tlnames"><span></span><span>Zooms</span><span class="nmed">B-roll, split</span><span>Pop-ups</span><span>Captions</span><span>Video</span><span>Music</span></div>
+    <div class="tlnames"><span></span><span>Zooms</span><span class="nmed">B-roll, split</span><span>Pop-ups</span><span>Captions</span><span>Video</span><span class="nsfx">Sounds</span><span>Music</span></div>
     <div id="tracks"><div id="tlin">
-      <div id="lruler"></div><div class="lane" id="lzoom"></div><div class="lane" id="lmed"></div><div class="lane" id="limg"></div><div class="lane" id="lcaps"></div><div class="lane" id="lvid"></div><div class="lane" id="lmus"></div>
+      <div id="lruler"></div><div class="lane" id="lzoom"></div><div class="lane" id="lmed"></div><div class="lane" id="limg"></div><div class="lane" id="lcaps"></div><div class="lane" id="lvid"></div><div class="lane" id="lsfx"></div><div class="lane" id="lmus"></div>
       <div id="head"></div></div></div>
     <div id="tlwait" class="muted">Loading…</div>
     <div id="tltip" hidden></div>
   </section>
 
-  <script src="/static/common.js?v=2"></script>
-  <script src="/static/timeline.js?v=2"></script>
-  <script src="/static/job.js?v=2"></script>
+  <script src="/static/common.js?v=3"></script>
+  <script src="/static/timeline.js?v=3"></script>
+  <script src="/static/job.js?v=3"></script>
 </body>
 </html>

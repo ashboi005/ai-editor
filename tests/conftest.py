@@ -63,6 +63,7 @@ def no_gemini_vision(monkeypatch):
 def own_music_folder(monkeypatch, tmp_path_factory):
     """Tests never read or change the user's music library."""
     monkeypatch.setenv("EDITOR_MUSIC_DIR", str(tmp_path_factory.mktemp("no-music")))
+    monkeypatch.setenv("EDITOR_SOUNDS_DIR", str(tmp_path_factory.mktemp("no-sounds")))
 
 
 @pytest.fixture(autouse=True)

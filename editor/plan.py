@@ -7,21 +7,24 @@ validated here; a deterministic fallback produces a sensible plan with no LLM at
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from editor import agy, assets, llm, picker
+from editor import agy, assets, llm, picker, sfx
 from editor import music as music_mod
-from editor.brief import IMAGE_RATE, Brief, wishes
+from editor.brief import IMAGE_RATE, SOUND_RATE, Brief, wishes
 from editor.clean import norm
 from editor.config import settings
 from editor.job import Job
 from editor import zoom as zooming
-from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Word
+from editor.models import LAYOUTS, ZOOM_STYLES, Asset, Clip, EditPlan, Music, Overlay, Role, Segment, Sound, Word
 from editor.timeline import place_words, total
 
 log = logging.getLogger(__name__)
+
+SOUND_GAP_S = 1.5      # sound effects are at least this far apart
 
 SCHEMA = {
     "type": "object",
@@ -49,9 +52,13 @@ SCHEMA = {
                   "properties": {"mood": {"type": "string"},
                                  "energy": {"type": "string", "enum": ["low", "medium", "high"]}},
                   "required": ["mood", "energy"], "additionalProperties": False},
+        "sounds": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"at_word": {"type": "integer"}, "sound": {"type": "string"}},
+            "required": ["at_word", "sound"], "additionalProperties": False}},
         "hooks": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["segments", "overlays", "music", "hooks"],
+    "required": ["segments", "overlays", "music", "sounds", "hooks"],
     "additionalProperties": False,
 }
 
@@ -79,6 +86,7 @@ Return:
   at_word..until_word must be the exact words where the thing is NAMED, never later. If the speaker corrects a name ("Groq, not Grok"), show only the one they mean. Transcription can garble names ("ESO Predator" = Acer Predator): search for the real product.
   As many as the creator's wishes say (if two are too close, keep the more visual one), none during the first 1.5 s, none overlapping each other or a cutaway/split/bubble. Don't repeat the same card.
 - music: mood = one of the available moods ("" if none fit or the list is empty), energy = low|medium|high.
+- sounds: short sound effects from the "Sound effects" list (empty if there are none). sound = the exact file name, at_word = the word whose beginning it plays on. They underline something that happens at that moment: a picture coming in (the from_word of a segment, the at_word of a card), a zoom, a punchline, a reveal. Go by what each one is for; the creator's own notes on a sound win. Vary them, and never put one where nothing happens.
 - hooks: 3 different options for the on-screen title of the first seconds, best first: one that states the payoff, one question, one bold claim. Each 3-7 punchy words, same language style as the speaker (Hinglish in Roman letters ok, never Devanagari, no emojis, no clickbait lies).
 
 "The creator's own images" (ids i1, i2 ...) were picked by hand for this video, so they come before anything from the web: wherever one shows what is being said, use it instead of a logo or photo search. Use every one that fits a moment, at the exact words it belongs to (compare what it shows with what is said: names, numbers, claims), each only once, and leave out those that fit nowhere. Something to read (headline, web page, chart, table, app screenshot, post) is unreadable as a small card, so it always goes into a segment, 2.5-5 s long: cutaway, or split if it's landscape and the face matters there. Software zooms in on its headline or number by itself (zoom = 1.0). Only a product photo, logo or picture without text to read can be an image card.
@@ -106,8 +114,9 @@ def _context(clips: list[Clip], words: list[Word], plan: EditPlan, brief: Brief)
         mlines += "\n\nThe creator's own images:\n" + "\n".join(
             f"{c.id}: {'landscape' if c.landscape else 'portrait'} file={c.src}" + (f" shows: {c.about}" if c.about else "") for c in own)
     moods = ", ".join(music_mod.moods()) or "(no music library)"
+    effects = sfx.listing() if brief.sounds != "none" else ""
     return (f"{wishes(brief)}\n\nVideo length: {total(plan.ranges):.1f}s\n\nUser media:\n{mlines}\n\n"
-            f"Music moods: {moods}\n\nTranscript:\n{tlines}")
+            f"Music moods: {moods}\n\nSound effects:\n{effects or '(none)'}\n\nTranscript:\n{tlines}")
 
 
 def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
@@ -180,6 +189,14 @@ def validate(data: dict, clips: list[Clip], words: list[Word], plan: EditPlan,
         ovs[-1].candidates = [media] if kind == "image" else []  # resolved to an asset id later
         last_end = placed[b].end if b in placed else start
     plan.segments, plan.overlays = segs, ovs
+
+    plan.sounds = []
+    for s in sorted((s for s in data.get("sounds") or [] if isinstance(s.get("at_word"), int)), key=lambda s: s["at_word"]):
+        p, e = placed.get(s["at_word"]), sfx.find(str(s.get("sound") or ""))
+        if p and e and len(plan.sounds) < math.ceil(length * SOUND_RATE[brief.sounds]) and (
+                not plan.sounds or p.start - placed[last].start >= SOUND_GAP_S):
+            plan.sounds.append(Sound(id=f"e{len(plan.sounds) + 1}", file=e.file, clip=p.word.clip, t=p.word.start))
+            last = p.word.id
 
     hooks = [str(h).strip()[:60] for h in data.get("hooks") or [data.get("hook") or ""] if str(h).strip()][:3]
     plan.hook_options = hooks or plan.hook_options
@@ -318,6 +335,7 @@ def _keep_mine(plan: EditPlan, mine: EditPlan) -> None:
     plan.hook_text = mine.hook_text or plan.hook_text
     if mine.music and mine.music.track:
         plan.music = mine.music
+    plan.sounds = mine.sounds or plan.sounds
 
 
 def keep_meanwhile(plan: EditPlan, start: EditPlan, now: EditPlan) -> EditPlan:
@@ -329,6 +347,8 @@ def keep_meanwhile(plan: EditPlan, start: EditPlan, now: EditPlan) -> EditPlan:
         out.hook_text = plan.hook_text
     if now.music == start.music:
         out.music = plan.music
+    if now.sounds == start.sounds:
+        out.sounds = plan.sounds
     if (now.segments, now.overlays) == (start.segments, start.overlays):
         out.segments, out.overlays = plan.segments, plan.overlays
         return out

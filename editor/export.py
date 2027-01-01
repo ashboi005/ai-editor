@@ -4,7 +4,7 @@ uses, the image cards, the music track and the captions.
 Timeline layout (1080x1920, 30 fps):
   V1  talking clip pieces (every cut)          A1  talking audio
   V2  b-roll / screenshots for layouts          A2  music (level as in the edit)
-  V3  image cards (PNG with rounded card)
+  V3  image cards (PNG with rounded card)      A3+ sound effects
 Captions come as captions.srt (import as subtitles) and captions.ass.
 Layout compositing (split / bubble / blur fill) is not rebuilt in the NLE: V2 clips sit at full
 frame so you can position them; the rendered final.mp4 is included as a reference when present.
@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
-from editor import cards, dereverb, ff, loudness, people
+from editor import cards, dereverb, ff, loudness, people, sfx
 from editor import music as music_mod
 from editor.config import settings
 from editor.job import Job
@@ -149,16 +149,32 @@ def build_xml(job: Job, clips: list[Clip], words: list[Word], plan: EditPlan,
         a2.append(x.clip(dest, path.name, st, en, F(m.offset), F(m.offset) + en + 1,
                          audio=True, kind="audio", level_db=level))
 
+    # Sound effects that overlap need tracks of their own.
+    fx: list[list] = []
+    spoken = loudness.voice_level(job, clips, plan.ranges) if plan.sounds else None
+    for p in sfx.placed(plan):
+        st, en = F(p.start), max(F(p.start) + 1, F(p.start + p.length))
+        row = next((r for r in fx if r[0] <= st), None)
+        if row is None:
+            fx.append(row := [0, []])
+        row[0] = en
+        row[1].append(x.clip(media_root / _sound_name(p), p.effect.title, st, en, F(p.skip), max(1, F(p.effect.duration)), audio=True, kind="audio",
+                             level_db=min(12.0, sfx.gain(p, spoken if spoken is not None else settings().video.target_lufs))))
+
     def track(items: list[str]) -> str:
         return f"<track>{''.join(items)}</track>"
     video = "".join(track(t) for t in (v1, v2, v3) if t)
-    audio = "".join(track(t) for t in (a1, a2) if t)
+    audio = "".join(track(t) for t in (a1, a2, *(r[1] for r in fx)) if t)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
             f"<sequence><name>{escape(name)}</name><duration>{F(length)}</duration>{x.rate()}"
             "<media><video><format><samplecharacteristics>"
             f"{x.rate()}<width>{W}</width><height>{H}</height><pixelaspectratio>square</pixelaspectratio>"
             f"</samplecharacteristics></format>{video}</video>"
             f"<audio>{audio}</audio></media></sequence></xmeml>\n")
+
+
+def _sound_name(p: sfx.Placed) -> str:
+    return f"sound_{p.path.name}"
 
 
 README = """Exported from AI Shorts Editor
@@ -169,7 +185,7 @@ DaVinci Resolve: File > Import > Timeline... > timeline.xml
 Premiere Pro:   File > Import > timeline.xml
 
 Tracks: V1 talking clip (all cuts) | V2 screenshots / recordings | V3 image cards
-        A1 voice | A2 music (level set as in the edit)
+        A1 voice | A2 music (level set as in the edit) | A3 and up: sound effects
 Captions: import captions.srt as subtitles (captions.ass has the styled version).
 Layouts (split, bubble, blur fill) are not rebuilt - V2 sits full-frame; reference.mp4 shows
 the rendered edit.
@@ -203,6 +219,9 @@ def export_bundle(job: Job) -> Path:
     track = music_mod.resolve(plan.music)
     if track:
         _link_or_copy(track[0], media / track[0].name)
+    for p in sfx.placed(plan):
+        if not (media / _sound_name(p)).exists():
+            _link_or_copy(p.path, media / _sound_name(p))
     xml = build_xml(job, clips, words, plan, assets, media, job.id)
     (stage / "timeline.xml").write_text(xml, encoding="utf-8")
     write_captions(job)
